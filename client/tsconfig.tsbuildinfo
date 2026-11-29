@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx"],"version":"5.6.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/keyboards/ioskeyboard.tsx","./src/components/keyboards/samsungkeyboard.tsx","./src/components/shells/androidshell.tsx","./src/components/shells/iphoneshell.tsx","./src/components/shells/macosshell.tsx","./src/components/shells/windowsshell.tsx","./src/types/os.ts"],"version":"5.6.3"}

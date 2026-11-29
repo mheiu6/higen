@@ -6,6 +6,7 @@ server/node_modules/
 # Production Build Outputs
 dist/
 client/dist/
+*.tsbuildinfo
 
 # Logs
 npm-debug.log*

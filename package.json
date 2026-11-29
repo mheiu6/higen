@@ -3,22 +3,17 @@
   "version": "1.0.0",
   "description": "Cross-OS Web Environment Simulator",
   "scripts": {
-    "server": "npm --prefix server run dev",
+    "server": "cross-env NODE_OPTIONS=\"--max-http-header-size=4194304 --insecure-http-parser\" npm --prefix server run dev",
     "client": "npm --prefix client run dev",
     "build:client": "npm --prefix client run build",
     "build": "npm run build:client",
-    "dev": "npm --prefix server run dev"
+    "dev": "npm run server"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "main": "index.js",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/mheiu6/higen.git"
-  },
-  "bugs": {
-    "url": "https://github.com/mheiu6/higen/issues"
-  },
-  "homepage": "https://github.com/mheiu6/higen#readme"
+  "main": "index.js"
 }
