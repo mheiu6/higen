@@ -1,25 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import ResponsivePreview from './ResponsivePreview';
 
-type FinishId = 'sage' | 'basalt' | 'glacier';
-
-const FINISH_META: Record<FinishId, { name: string; dot: string }> = {
-  sage: { name: 'Alpine Sage', dot: '#48634B' },
-  basalt: { name: 'Basalt Black', dot: '#222624' },
-  glacier: { name: 'Glacier Silver', dot: '#B4BDB8' },
-};
-
 export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
-  const [finish, setFinish] = useState<FinishId>('sage');
   const [view, setView] = useState<'landing' | 'app'>('landing');
 
   const heroCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const heroStageRef = useRef<HTMLDivElement | null>(null);
   const tiltWrapRef = useRef<HTMLDivElement | null>(null);
-  const shadowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -69,9 +59,6 @@ export default function App() {
         if (tiltWrapRef.current) {
           tiltWrapRef.current.style.transform = `rotateX(${curRotX.toFixed(2)}deg) rotateY(${curRotY.toFixed(2)}deg)`;
         }
-        if (shadowRef.current) {
-          shadowRef.current.style.transform = `translateX(${(-curRotY * 1.4).toFixed(1)}px) scale(${1 - Math.abs(curRotX) * 0.01})`;
-        }
       };
       gsap.ticker.add(tiltTicker);
     }
@@ -89,27 +76,13 @@ export default function App() {
   }
 
   return (
-    <>
+    <div className="page-wrapper">
       <div className="grain-overlay" aria-hidden="true" />
 
       <header className="site-header" id="site-header">
         <div className="container header-inner">
           <a href="#hero" className="brand-lockup" aria-label="Higen Home">
-            <svg
-              className="brand-mark"
-              width="24"
-              height="15"
-              viewBox="0 0 28 18"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M2 16L10.5 3L16 11.5L19.5 6.5L26 16H2Z"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <img src="/logo.png" alt="Higen Logo" style={{ width: '28px', height: 'auto' }} />
             <span className="brand-wordmark">Higen</span>
           </a>
 
@@ -137,14 +110,9 @@ export default function App() {
         </div>
       </header>
 
-      <main>
+      <main className="main-content">
         <section id="hero" className="hero">
-          <canvas
-            ref={heroCanvasRef}
-            id="hero-gl-canvas"
-            className="hero-canvas"
-            aria-hidden="true"
-          />
+          <canvas ref={heroCanvasRef} id="hero-gl-canvas" className="hero-canvas" aria-hidden="true" />
 
           <div className="container hero-grid">
             <div className="hero-copy">
@@ -156,55 +124,18 @@ export default function App() {
               </p>
 
               <div className="hero-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary magnetic-btn"
-                  onClick={() => setView('app')}
-                >
+                <button type="button" className="btn btn-primary magnetic-btn" onClick={() => setView('app')}>
                   Get Started
                 </button>
               </div>
             </div>
 
             <div className="hero-stage" ref={heroStageRef} id="hero-stage">
-              <div className="flask-tilt-wrap" ref={tiltWrapRef} id="flask-tilt-wrap">
-                <img
-                  src="https://www.gstatic.com/aistudio/starter-apps/flask-applet/flask-cutout.webp"
-                  alt="Higen device preview illustration"
-                  className="flask-hero-img"
-                  id="hero-flask-img"
-                  data-finish={finish}
-                  width={519}
-                  height={940}
-                />
-              </div>
-              <div className="flask-shadow" ref={shadowRef} aria-hidden="true" />
-
-              <div className="hero-swatches" role="radiogroup" aria-label="Select theme finish">
-                {(Object.keys(FINISH_META) as FinishId[]).map((key) => {
-                  const meta = FINISH_META[key];
-                  const isActive = finish === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      role="radio"
-                      className={`swatch-btn${isActive ? ' is-active' : ''}`}
-                      data-finish={key}
-                      aria-checked={isActive}
-                      aria-label={`${meta.name} finish`}
-                      onClick={() => setFinish(key)}
-                    >
-                      <span className="swatch-dot" style={{ background: meta.dot }} />
-                      <span className="swatch-label">{meta.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <div className="flask-tilt-wrap" ref={tiltWrapRef} id="flask-tilt-wrap"></div>
             </div>
           </div>
         </section>
       </main>
-    </>
+    </div>
   );
 }

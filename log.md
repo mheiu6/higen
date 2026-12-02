@@ -1,0 +1,152 @@
+# PROJECT LOG: Higen - Multi-Device Web Previewer
+
+## 1. TỔNG QUAN DỰ ÁN
+- **Tên dự án:** Higen
+- **Mục tiêu:** Công cụ giúp lập trình viên xem giao diện website của chính họ trên nhiều thiết bị (iPhone, iPad, MacBook, Windows) cùng lúc. Lấy cảm hứng từ [Responsively App](https://github.com/responsively-org/responsively-app).
+- **Cách dùng:** clone repo từ GitHub, `npm install`, `npm run dev`, mở http://localhost:5173. Một người dùng, chạy local.
+- **Trạng thái hiện tại:** Kiến trúc mới đã chạy được — mỗi thiết bị là một trình duyệt Chromium thật do Playwright điều khiển, hình ảnh truyền về qua WebSocket. Giao diện 100% tiếng Anh, có theme sáng/tối.
+
+## 2. NHẬT KÝ CHI TIẾT CÁC THAY ĐỔI & SỰ CỐ (TIMELINE)
+
+### Giai đoạn 1: Khởi tạo bằng iframe (đã bỏ)
+- **Yêu cầu ban đầu:** Nhúng trang web bằng `<iframe>`.
+- **Sự cố:** `chat.deepseek.com`, `steamp.com` báo trắng màn hình / "Max challenge attempts exceeded" do `X-Frame-Options` và CSP chặn nhúng.
+- **Kết luận:** Từ bỏ iframe. Các tính năng đồng bộ cuộn, đồng bộ click, chụp ảnh đều chết vì Cross-Origin.
+
+### Giai đoạn 2: Cài đặt môi trường (sự cố cũ, giữ để tra cứu)
+- `npm` không nhận diện → cài Node.js LTS, tích "Add to PATH", mở lại PowerShell.
+- `npm.ps1 cannot be loaded` → `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`.
+- `ENOENT ... D:\c\package.json` → phải `cd D:\C\higen` trước khi chạy.
+- `'src/' does not have a commit checked out` → do lỡ `git init` trong `src`, xử lý bằng `Remove-Item -Force -Recurse src\.git`.
+- Cảnh báo `LF will be replaced by CRLF` → bình thường trên Windows.
+- Lỗi parse JSX → cấu trúc thẻ sai khi copy/paste.
+
+### Giai đoạn 3: Landing page
+- Đổi tên thành "Higen", nút "Get Started" chuyển sang trang Preview.
+- Logo `public/logo.png` (tia sét tím) thay SVG ngọn núi.
+- Bỏ bình nước và swatches màu, dọn state không dùng.
+- Ép `100vh` + `overflow: hidden` để giao diện vừa khít màn hình.
+
+### Giai đoạn 4: Chuyển sang kiến trúc "trình duyệt từ xa"
+- **Chốt phương án:** mỗi thiết bị là một `BrowserContext` của Chromium do Playwright điều khiển; hình ảnh trả về qua WebSocket; sự kiện chuột/bàn phím chuyển ngược lại trình duyệt.
+- **Backend mới:** `server/index.mjs` — HTTP API (`/api/health`, `/api/normalize`, `/api/device/open`, `/api/device`) và WebSocket (`/ws`).
+- **Frontend mới:** `src/ResponsivePreview.tsx` viết lại — mỗi thiết bị là một `<canvas>`, không còn iframe, bỏ `html2canvas`.
+- **Chạy chung:** `npm run dev` dùng `concurrently` bật cả backend (8787) và Vite (5173); Vite proxy `/api` và `/ws`.
+- **Thiết bị:** iPhone SE, iPhone 14, iPhone 14 Pro Max, Pixel 7, iPad mini, iPad Pro, MacBook Air, MacBook Pro, Windows FHD, Galaxy Fold. Giới hạn 6 thiết bị cùng lúc.
+- **Giao diện:** theme sáng/tối (lưu localStorage), segmented control Off / Scroll / Click+Scroll, nút Back / Next / Reload, chụp PNG từng thiết bị hoặc tất cả.
+
+### Sự cố gặp phải khi làm backend (quan trọng, tránh lặp lại)
+1. **`process.env` trong file React** → Vite không định nghĩa biến này, ném lỗi ngầm trong `onmessage` khiến stream "chết lặng". Đã bỏ toàn bộ.
+2. **`deviceScaleFactor` 2–3** → khung hình JPEG trả về trắng/đen. Đã cố định `deviceScaleFactor: 1`.
+3. **CDP `Page.startScreencast`** → trong tiến trình server luôn trả khung trắng (dù chạy Playwright độc lập thì đúng). Thay hoàn toàn bằng `page.screenshot({ type: 'jpeg' })` theo nhịp ~160ms.
+4. **Chụp màn hình trước khi `goto`** → Chrome trả khung trắng vĩnh viễn cho trang đó. Cách xử lý: chỉ bắt đầu vòng chụp **sau khi trang load xong**, dừng vòng chụp khi điều hướng.
+5. **`goto({ waitUntil: 'load' })`** có thể treo → dùng `domcontentloaded` rồi `waitForLoadState('load')` có timeout.
+6. **Gửi lệnh `open` ngay sau `ws.onopen`** không được xử lý → chỉ gửi khi nhận bản tin `ready` từ server.
+7. **`server.listen` trùng cổng** khi tiến trình cũ chưa chết (`EADDRINUSE`) → kiểm tra và dừng tiến trình cũ trước.
+8. **Lỗi font mozjpeg**: file `src/ResponsivePreview.tsx` từng bị lưu sai bảng mã, ký tự Unicode hỏng thành `Ã`, `â€¦`, `ðŸ“·`. Đã thay bằng nhãn ASCII: `Back`, `Next`, `Reload`, `Shot`, `X`, `Light`/`Dark`, `Loading...`, `|`, `x`.
+9. **`src/app.tsx` vs `src/App.tsx`** không thống nhất hoa/thường → `tsc` lỗi TS1149. Đã đổi tên thành `App.tsx`.
+
+## 3. KIẾN TRÚC THƯ MỤC HIỆN TẠI
+```text
+D:\C\higen\
+├── docs/
+│   ├── screenshot-dark.png
+│   └── screenshot-light.png
+├── public/
+│   └── logo.png
+├── server/
+│   └── index.mjs            # API + WebSocket + quản lý BrowserContext
+├── src/
+│   ├── webgl/
+│   │   └── heroCanvas.ts
+│   ├── App.tsx              # Landing page + chuyển view
+│   ├── main.tsx
+│   ├── devices.ts           # Bảng dữ liệu phần cứng từng model (notch, bo góc, safe area)
+│   ├── DeviceChrome.tsx     # Vẽ khung máy thật: Dynamic Island, tai thỏ, lỗ khoan, nút Home, camera bar
+│   ├── ResponsivePreview.tsx# Canvas stream, input relay, sync, screenshot
+│   └── style.css            # Landing + workspace + theme tokens
+├── index.html
+├── README.md
+├── package.json
+├── vite.config.ts           # proxy /api và /ws sang :8787
+└── log.md                   # File này
+```
+
+## 4. LỆNH THƯỜNG DÙNG
+| Lệnh | Việc |
+|---|---|
+| `npm install` | Cài phụ thuộc |
+| `npm run setup` | Tải Chromium cho Playwright (lần đầu, ~150MB) |
+| `npm run dev` | Bật cả backend (:8787) và giao diện (:5173) |
+| `npm run build` | Kiểm tra TypeScript + build |
+
+## 5. VIỆC CÒN LẠI
+- Zalo/Facebook Messenger (chưa ảnh chụp, không hiện để tránh ảnh hưởng log)
+- Đợt 3 — Bàn phím ảo (CDP + vẽ iOS/Android + toggle + kiểm tra hành vi web)
+- Đợt 4 — Hoàn thiện: icon SVG, thiết bị tùy chỉnh, `.higen.json`, hồ sơ bền vững, banner Cloudflare, README
+- Tự reload các thiết bị khi file nguồn của dự án được sửa (đang phải bấm Reload).
+- Zoom/pan từng khung thiết bị.
+- Phím tắt (`1..9` chọn thiết bị, `Ctrl+R` reload tất cả).
+
+## 6. ĐÃ HOÀN THÀNH — ĐỢT 1: KHUNG MÁY THẬT
+- Tạo `src/devices.ts`: bảng dữ liệu phần cứng cho 12 model (kích thước, DPI, kiểu notch, bo góc, safe area, độ dày viền, có khung hay không).
+- Tạo `src/DeviceChrome.tsx`: vẽ 5 kiểu khung máy theo đúng thiết bị thật.
+  - **Dynamic Island** — iPhone 14 Pro Max (viên thuốc khoét rời, canh giữa, trùm lên vùng trên).
+  - **Tai thỏ** — iPhone 14, iPhone 11, MacBook Air/Pro (khoét màn hình, bo góc dưới).
+  - **Lỗ khoan camera** — Pixel 7, Galaxy S23, Galaxy Fold.
+  - **Nút Home + cằm** — iPhone SE (không notch, có nút tròn).
+  - **Không khung** — iPad mini, iPad Pro, Windows FHD (chỉ canvas).
+- Notch **trùm lên** vùng nội dung (không đẩy nội dung xuống), đúng như máy thật — người dùng thấy chính xác vùng bị thiết bị che.
+- Nút **Bezel On/Off** trên toolbar, lưu lựa chọn vào localStorage.
+- Danh sách thiết bị chia nhóm: iPhone / Android / iPad / Desktop.
+- Đồng bộ safe area vào trang qua `addInitScript` của Playwright: biến CSS `--higen-safe-top` và `--higen-safe-bottom` được bơm vào mọi trang load trong phiên.
+- Thêm model mới: iPhone 11, Galaxy S23, Galaxy Fold chuyển sang lỗ khoan.
+- Bỏ hoàn toàn CSS notch giả (`.notch` / `.notch-bar`) khỏi `style.css`.
+
+### Sự cố trong Đợt 1
+1. **Notch đẩy nội dung xuống** → dải đen lộ ra phía trên. Sửa: đặt notch `position: absolute` trùm lên trong `.device-screen`.
+2. **iPad hiện lỗ camera** → do nhánh `notch === 'none'` vẫn vẽ `PunchHole`. Sửa: bỏ hẳn nhánh đó.
+3. **Pixel 7 mất lỗ khoan** → `hasOwnFrame` loại nhầm `punch-hole`. Sửa: chỉ loại `none`.
+4. **iPhone SE tràn viền** do thiếu giới hạn `maxWidth`. Sửa: đặt `maxWidth` cho khung không có viền.
+5. **MacBook khung kỳ** → trước đó vẽ như điện thoại (notch + khối camera đen chiếm chỗ). Sửa: tách hẳn nhánh `family === 'laptop'`, vẽ vỏ laptop thật (viền trên có 3 chấm macOS + camera nhỏ, cằm có logo HIGEN, chân đế rộng hơn màn hình). Camera thu nhỏ 58×12px.
+6. **Cuộn chuột rò ra ngoài** → con lăn trong khung thiết bị cuộn luôn cả vùng workspace. Sửa: gắn listener `wheel` native với `passive: false` trên `.preview-area`, chỉ `preventDefault` khi mục tiêu nằm trong `.device-canvas` / `.device-frame`. Kết quả: cuộn trong khung → chỉ cuộn trang đó; cuộn ra vùng nền → cuộn danh sách thiết bị.
+
+### Sự cố Đợt 1 — lần sửa thứ hai (mặc định + scroll không chạy)
+7. **Mặc định Sync = Scroll** gây cảm giác "cuộn chung". Sửa: mặc định đổi sang **Off**, lưu lựa chọn vào `localStorage` (`higen-sync`). Người muốn đồng bộ phải tự bật.
+8. **Scroll hoàn toàn không chạy** — nguyên nhân thật:
+   - `wheel` được trình duyệt bắn vào phần tử **DIV** trong khung (không phải canvas), nên listener gắn trực tiếp lên canvas không bao giờ bắt được.
+   - `stopPropagation()` trong listener ở phase capture chặn luôn sự kiện tới `onWheel` của React → đã bỏ `stopPropagation`, chỉ giữ `preventDefault`.
+   - React gắn `wheel` ở chế độ passive nên `preventDefault` trong `onWheel` không có hiệu lực → cần listener native `passive: false` đặt trên vùng cuộn (`.preview-area`), không phải trên canvas.
+   - **Bài học khi test:** `data:` URL bị server từ chối (chỉ nhận `http/https`), và lỗi bị nuốt thành web trắng — nhiều lần test nhầm trang trống. Từ nay test scroll phải dùng một HTTP server local trả trang cao thật.
+   - Kết quả đo: cuộn trong khung iPhone → canvas đổi nội dung, workspace `scrollTop = 0`; cuộn ở nền → workspace `scrollTop = 400`. Ảnh chụp cho thấy iPhone tới "Section 10" còn iPad vẫn ở "Section 2" → cuộn độc lập đúng.
+
+
+## 7. ĐÃ HOÀN THÀNH — ĐỢT 2: TỐI ƯU FPS & THU GỌN GIAO DIỆN
+- **Pipeline Screencast CDP ([server/index.mjs](file:///d:/C/higen/server/index.mjs)):**
+  - Bỏ hoàn toàn vòng lặp `tickRefresh()` (`window.scrollBy(0, 1) / (-1)`) từng chạy mỗi 45ms/400ms; thay bằng chụp đúng 1 khung ban đầu (`captureOnce`) sau 250ms nếu trang tĩnh chưa tự emit khung hình khi vừa load, sau đó giữ **0 fps** khi trang tĩnh đứng yên.
+  - Phân tầng tần suất trong `onCastFrame` + `startCast`: thiết bị đang thao tác chạy **25fps** (`everyNthFrame: 1`, quality **58**), thiết bị idle giới hạn **2fps** (`everyNthFrame: 15`, quality **78**), tự chuyển về quality **78** khi người dùng dừng tay. Gọi `Page.stopScreencast` trước khi chuyển mode và `Page.bringToFront` khi kích hoạt mode `active`.
+  - Bật lại chống trùng khung bằng `zlib.crc32` (`emitFrame(buf, true)`).
+  - Giới hạn kích thước khung gửi đi ngay trong `Page.startScreencast` (`maxWidth <= 1280`, tỷ lệ `maxHeight` tương ứng), CSS `<canvas>` scale theo tỷ lệ khung hình.
+  - Dự phòng **6 khung trắng liên tiếp** (`BLANK_STREAK_LIMIT = 6`) → tự chuyển sang `screenshot` và gửi cảnh báo `warning` về UI.
+  - Chuyển `mouse` / `wheel` sang `Input.dispatchMouseEvent` trực tiếp qua CDP.
+  - Thêm `/api/stats` và bản tin WebSocket `stats` (chỉ bật khi debug `D` đang mở) lấy `TaskDuration` (CPU %) và `JSHeapUsedSize` (RAM MB) qua CDP `Performance.getMetrics` + `SystemInfo.getProcessInfo`.
+- **Tối ưu Canvas & Viewport phía Frontend ([src/frameWorker.ts](file:///d:/C/higen/src/frameWorker.ts), [src/ResponsivePreview.tsx](file:///d:/C/higen/src/ResponsivePreview.tsx)):**
+  - Chuyển decode JPEG (`createImageBitmap`) sang Web Worker dùng `OffscreenCanvas` + `transferToImageBitmap()`, vẽ lên `<canvas>` qua `bitmaprenderer` (`transferFromImageBitmap`) để giải phóng main thread và giữ an toàn dưới `React.StrictMode`.
+  - Dùng `IntersectionObserver` tự gửi `{ type: 'visibility', visible }` để server tạm dừng stream thiết bị cuộn khỏi màn hình và bật lại khi cuộn tới.
+- **Thu gọn giao diện:**
+  - Gom dải chip chọn thiết bị vào popover **Devices (N/6)** trên toolbar.
+  - Thêm nút **Hide** / phím tắt **`H`** (hoặc `Alt+H`) để ẩn toàn bộ toolbar thành pill nổi nhỏ góc phải.
+  - Xoá nút `FPS On/Off` khỏi toolbar; bật/tắt overlay FPS + CPU/RAM bằng phím tắt debug **`D`** (hoặc `Alt+D`).
+
+### Số liệu đo trước / sau (4 thiết bị đồng thời: iPhone 14, Pixel 7, iPad mini, MacBook Air)
+- **Trước (baseline trong [fps.mjs](file:///d:/C/higen/fps.mjs) cũ, đo tuần tự từng máy):**
+  - `/static`: Idle `4.3–5.3 fps` | Active `20.0–22.0 fps` (bị `scrollBy` cưỡng bức liên tục)
+  - `/animated`: Idle `100.0–100.3 fps` | Active `103.7–105.7 fps` (gửi tràn 100+ fps kể cả khi không thao tác)
+- **Sau (bản tối ưu Đợt 2, chạy đồng thời cả 4 thiết bị, chỉ thao tác trên `iphone-14`):**
+
+| Trang mẫu | Idle FPS (4 máy) | Active FPS (`iphone-14`) | Idle FPS các máy còn lại | CPU % (`iphone-14` / idle) | RAM JS Heap / máy | Node RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| `/static` | `0 / 0 / 0 / 0` | **21.4 fps** | `0 / 0 / 0` | `0.9%` / `0.3%` | `1.5–1.6 MB` | `108.9 MB` |
+| `/animated` (`rAF` 60Hz) | `2.0 / 2.0 / 2.0 / 2.0` | **21.7 fps** | `2.0 / 2.0 / 2.0` | `8.2%` / `5.8–7.1%` | `1.4 MB` | `116.2 MB` |
+| `/heavy` (280 card + blur/shadow) | `1.3 / 1.3 / 1.3 / 1.3` | **22.2 fps** | `1.2–1.5` | `4.5%` / `2.8–3.2%` | `1.7–1.8 MB` | `117.1 MB` |
+| `/localhost/` (Higen landing `100vh`) | `0 / 0 / 0 / 0` | `0.3 fps` (trang không cuộn) | `0 / 0 / 0` | `4.0%` / `3.4–3.6%` | `2.7–2.9 MB` | `86.6 MB` |
