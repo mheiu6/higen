@@ -33,6 +33,9 @@ interface DeviceState {
   keyboardOpen: boolean;
   inputType?: string;
   enterKeyHint?: string;
+  rotated: boolean;
+  colorScheme: 'auto' | 'light' | 'dark';
+  network: 'online' | '3g' | 'offline';
   error: string | null;
   title: string;
 }
@@ -48,6 +51,9 @@ const initialDeviceState: DeviceState = {
   loading: true,
   paused: false,
   keyboardOpen: false,
+  rotated: false,
+  colorScheme: 'auto',
+  network: 'online',
   error: null,
   title: '',
 };
@@ -88,6 +94,19 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const [showStats, setShowStats] = useState(false);
   const [fps, setFps] = useState<Record<string, number>>({});
   const [metrics, setMetrics] = useState<Record<string, DeviceMetrics>>({});
+  const [layout, setLayout] = useState<'wrap' | 'row' | 'grid'>(() => {
+    const saved = localStorage.getItem('higen-layout');
+    return saved === 'row' || saved === 'grid' ? saved : 'wrap';
+  });
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [urlHistory, setUrlHistory] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-url-history') || '[]');
+      return Array.isArray(saved) ? saved.filter((u) => typeof u === 'string').slice(0, 8) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const sessionId = useRef(Math.random().toString(36).slice(2) + Date.now().toString(36));
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
@@ -103,12 +122,23 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const isSyncing = useRef(false);
   const lastScrollSend = useRef<Record<string, number>>({});
   const devicesRef = useRef(devices);
+  const statesRef = useRef(states);
   useEffect(() => {
     showStatsRef.current = showStats;
   }, [showStats]);
   useEffect(() => {
     devicesRef.current = devices;
   }, [devices]);
+  useEffect(() => {
+    statesRef.current = states;
+  }, [states]);
+
+  // Effective per-device dimensions: rotation swaps width/height without
+  // touching the preset itself.
+  const effDevice = (device: DevicePreset): DevicePreset => {
+    const st = states[device.id] || initialDeviceState;
+    return st.rotated ? { ...device, width: device.height, height: device.width } : device;
+  };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -148,6 +178,20 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     localStorage.setItem('higen-zoom', String(zoom));
   }, [zoom]);
 
+  useEffect(() => {
+    localStorage.setItem('higen-layout', layout);
+  }, [layout]);
+
+  useEffect(() => {
+    if (!menuFor) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest?.('.device-menu')) setMenuFor(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [menuFor]);
+
   const drawBitmapToCanvas = useCallback((deviceId: string, bitmap: ImageBitmap, w: number, h: number) => {
     const canvas = canvasRefs.current[deviceId];
     if (!canvas) {
@@ -158,33 +202,43 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     if (counter) counter.count++;
     else frameCounters.current[deviceId] = { count: 1, last: performance.now() };
 
-    if (w >= 4 && h >= 4 && (canvas.width !== w || canvas.height !== h)) {
-      canvas.width = w;
-      canvas.height = h;
+    const bw = canvas.width || w;
+    const bh = canvas.height || h;
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
     }
 
-    let renderer = rendererRefs.current[deviceId];
-    if (!renderer) {
-      const bitmapCtx = canvas.getContext('bitmaprenderer');
-      if (bitmapCtx) {
-        renderer = { kind: 'bitmap', ctx: bitmapCtx };
-      } else {
-        const ctx2d = canvas.getContext('2d', { alpha: false });
-        if (ctx2d) renderer = { kind: '2d', ctx: ctx2d };
+    // The worker scales frames into the UI-controlled target size, so matching
+    // bitmaps take the fast bitmaprenderer path. A mismatch can only be a
+    // transient resync — draw scaled when a 2d context is obtainable, otherwise
+    // drop the frame and resync the worker instead of reallocating contexts.
+    const refs = rendererRefs.current;
+    if (w === canvas.width && h === canvas.height) {
+      let renderer = refs[deviceId];
+      if (!renderer) {
+        const bitmapCtx = canvas.getContext('bitmaprenderer');
+        renderer = bitmapCtx ? { kind: 'bitmap', ctx: bitmapCtx } : null;
+        refs[deviceId] = renderer;
       }
-      rendererRefs.current[deviceId] = renderer ?? null;
+      if (renderer?.kind === 'bitmap') {
+        renderer.ctx.transferFromImageBitmap(bitmap);
+        return;
+      }
     }
-
-    if (!renderer) {
-      bitmap.close();
-      return;
+    let renderer = refs[deviceId];
+    if (!renderer || renderer.kind === '2d') {
+      const ctx2d = canvas.getContext('2d', { alpha: false });
+      if (ctx2d) {
+        renderer = { kind: '2d', ctx: ctx2d };
+        refs[deviceId] = renderer;
+        renderer.ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        return;
+      }
     }
-    if (renderer.kind === 'bitmap') {
-      renderer.ctx.transferFromImageBitmap(bitmap);
-    } else {
-      renderer.ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close();
-    }
+    workerRef.current?.postMessage({ type: 'resize', deviceId, width: canvas.width, height: canvas.height });
+    bitmap.close();
   }, []);
 
   useEffect(() => {
@@ -203,6 +257,22 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       workerRef.current = null;
     };
   }, [drawBitmapToCanvas]);
+
+  // Keep the worker's target surface in sync with the UI viewport (rotate,
+  // virtual keyboard). The worker scales every frame into that size, so the
+  // canvas never receives a mismatched bitmap (the old per-frame resize blanked
+  // out the bottom slice during keyboard transitions and froze typed text).
+  useEffect(() => {
+    const worker = workerRef.current;
+    if (!worker) return;
+    for (const d of devices) {
+      const eff = effDevice(d);
+      const st = states[d.id] || initialDeviceState;
+      const vh =
+        st.keyboardOpen && d.keyboardHeight > 0 ? Math.max(200, eff.height - d.keyboardHeight) : eff.height;
+      worker.postMessage({ type: 'resize', deviceId: d.id, width: eff.width, height: vh });
+    }
+  }, [devices, states]);
 
   const paintFrameFallback = useCallback(
     async (deviceId: string, buffer: ArrayBuffer) => {
@@ -359,6 +429,36 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event }));
   }, []);
 
+  const sendControl = useCallback((deviceId: string, msg: Record<string, unknown>) => {
+    const ws = socketsRef.current[deviceId];
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  }, []);
+
+  const toggleRotate = useCallback(
+    (device: DevicePreset) => {
+      const next = !(statesRef.current[device.id] || initialDeviceState).rotated;
+      patchState(device.id, { rotated: next });
+      sendControl(device.id, { type: 'rotate', rotated: next });
+    },
+    [patchState, sendControl],
+  );
+
+  const applyColorScheme = useCallback(
+    (device: DevicePreset, scheme: DeviceState['colorScheme']) => {
+      patchState(device.id, { colorScheme: scheme });
+      sendControl(device.id, { type: 'colorScheme', scheme });
+    },
+    [patchState, sendControl],
+  );
+
+  const applyNetwork = useCallback(
+    (device: DevicePreset, profile: DeviceState['network']) => {
+      patchState(device.id, { network: profile });
+      sendControl(device.id, { type: 'network', profile });
+    },
+    [patchState, sendControl],
+  );
+
   const sendToAll = useCallback(
     (event: Record<string, unknown>, exceptId?: string) => {
       for (const d of devicesRef.current) {
@@ -382,6 +482,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           mobile: device.type === 'mobile' ? '1' : '0',
           safeTop: String(device.safeArea.top),
           safeBottom: String(device.safeArea.bottom),
+          kb: String(device.keyboardHeight),
         });
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
@@ -395,6 +496,15 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         }
         if (showStatsRef.current) {
           ws.send(JSON.stringify({ type: 'debug', enabled: true }));
+        }
+        // Re-apply per-device emulation prefs after a reconnect.
+        const prefs = statesRef.current[device.id] || initialDeviceState;
+        if (prefs.rotated) ws.send(JSON.stringify({ type: 'rotate', rotated: true }));
+        if (prefs.colorScheme !== 'auto') {
+          ws.send(JSON.stringify({ type: 'colorScheme', scheme: prefs.colorScheme }));
+        }
+        if (prefs.network !== 'online') {
+          ws.send(JSON.stringify({ type: 'network', profile: prefs.network }));
         }
         ws.send(JSON.stringify({ type: 'open', url }));
       };
@@ -431,7 +541,11 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             },
           }));
         } else if (msg.type === 'keyboard') {
-          setKeyboardOpen(device, msg.open === true, {
+          // Server-owned state (probe-driven): apply locally, never echo back —
+          // an echo made the server resize after the probe, in a round trip that
+          // lagged the page and fought the user's KB On/Off button.
+          patchState(device.id, {
+            keyboardOpen: msg.open === true,
             inputType: String(msg.inputType || 'text'),
             enterKeyHint: String(msg.enterKeyHint || 'enter'),
           });
@@ -444,7 +558,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       ws.onclose = () => patchState(device.id, { streaming: false });
       ws.onerror = () => patchState(device.id, { error: 'Backend unreachable. Is `npm run dev` running?' });
     },
-    [paintFrameFallback, patchState, setKeyboardOpen, showToast],
+    [paintFrameFallback, patchState, showToast],
   );
 
   const loadAll = useCallback(
@@ -458,6 +572,11 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       }
       setUrlInput(target);
       localStorage.setItem('higen-url', target);
+      setUrlHistory((prev) => {
+        const next = [target, ...prev.filter((u) => u !== target)].slice(0, 8);
+        localStorage.setItem('higen-url-history', JSON.stringify(next));
+        return next;
+      });
       setActiveUrl(target);
       setStates(Object.fromEntries(devices.map((d) => [d.id, initialDeviceState])));
       for (const device of devices) connect(device, target);
@@ -513,20 +632,44 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     setDevices((prev) => prev.filter((d) => d.id !== id));
   };
 
-  const getViewportHeight = (device: DevicePreset) =>
-    states[device.id]?.keyboardOpen && device.keyboardHeight > 0
-      ? Math.max(200, device.height - device.keyboardHeight)
-      : device.height;
+  const getViewportHeight = (device: DevicePreset) => {
+    const eff = effDevice(device);
+    const st = states[device.id] || initialDeviceState;
+    return st.keyboardOpen && device.keyboardHeight > 0
+      ? Math.max(200, eff.height - device.keyboardHeight)
+      : eff.height;
+  };
 
   const toViewport = (device: DevicePreset, canvas: HTMLCanvasElement, ev: { clientX: number; clientY: number }) => {
+    const eff = effDevice(device);
     const rect = canvas.getBoundingClientRect();
     const vh = getViewportHeight(device);
-    const x = ((ev.clientX - rect.left) / rect.width) * device.width;
+    const x = ((ev.clientX - rect.left) / rect.width) * eff.width;
     const y = ((ev.clientY - rect.top) / rect.height) * vh;
     return {
-      x: Math.max(0, Math.min(device.width, Math.round(x))),
+      x: Math.max(0, Math.min(eff.width, Math.round(x))),
       y: Math.max(0, Math.min(vh, Math.round(y))),
     };
+  };
+
+  // Mirrored interactions work on relative positions: a click at (30%, 20%) of
+  // the source viewport maps to the same relative point on every other device,
+  // because absolute pixel coordinates from a phone land on the wrong element
+  // on a desktop-sized page.
+  const mirrorClick = (device: DevicePreset, x: number, y: number) => {
+    const eff = effDevice(device);
+    const vh = Math.max(1, getViewportHeight(device));
+    const px = x / eff.width;
+    const py = y / vh;
+    for (const d of devicesRef.current) {
+      if (d.id === device.id) continue;
+      const dEff = effDevice(d);
+      const dVh = Math.max(1, getViewportHeight(d));
+      const nx = Math.max(0, Math.min(dEff.width, Math.round(px * dEff.width)));
+      const ny = Math.max(0, Math.min(dVh, Math.round(py * dVh)));
+      sendEvent(d.id, { kind: 'down', x: nx, y: ny, button: 'left' });
+      sendEvent(d.id, { kind: 'up', x: nx, y: ny, button: 'left' });
+    }
   };
 
   const handlePointer = (device: DevicePreset, kind: 'mouse' | 'down' | 'up') => (ev: React.MouseEvent) => {
@@ -537,6 +680,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     const { x, y } = toViewport(device, canvas, ev);
     const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
     sendEvent(device.id, { kind, x, y, button });
+    if (kind === 'up' && syncMode === 'click-scroll' && button === 'left') {
+      mirrorClick(device, x, y);
+    }
   };
 
   const setCanvasRef = useCallback(
@@ -599,6 +745,16 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     if (syncMode === 'click-scroll') sendToAll({ kind: 'key', action: 'press', key }, device.id);
   };
 
+  const fitZoom = () => {
+    const area = previewAreaRef.current;
+    if (!area) return;
+    // Frame widths + bezel/label allowance, scaled so every panel fits in one row.
+    const total = devicesRef.current.reduce((sum, d) => sum + effDevice(d).width + 40, 0);
+    if (total <= 0) return;
+    const scale = Math.min(1.6, (area.clientWidth - 60) / total);
+    setZoom(Math.max(0.2, Math.round(scale * 100) / 100));
+  };
+
   const navAction = (action: 'back' | 'forward' | 'reload') => {
     sendToAll({ kind: action });
     setStates((prev) => {
@@ -633,7 +789,16 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="http://localhost:3000"
             onKeyDown={(e) => e.key === 'Enter' && loadAll()}
+            list="url-suggestions"
           />
+          <datalist id="url-suggestions">
+            {['http://localhost:3000', 'http://localhost:5173', 'http://localhost:8080']
+              .filter((u) => !urlHistory.includes(u))
+              .concat(urlHistory)
+              .map((u) => (
+                <option key={u} value={u} />
+              ))}
+          </datalist>
           <button type="button" className="btn-load" onClick={() => loadAll()}>
             Load All
           </button>
@@ -708,6 +873,21 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             >
               +
             </button>
+            <button type="button" onClick={fitZoom} title="Fit all devices to the screen">
+              Fit
+            </button>
+          </div>
+          <div className="segmented" title="Workspace layout">
+            {(['wrap', 'row', 'grid'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={layout === mode ? 'active' : ''}
+                onClick={() => setLayout(mode)}
+              >
+                {mode === 'wrap' ? 'Wrap' : mode === 'row' ? 'Row' : 'Grid'}
+              </button>
+            ))}
           </div>
           <button
             type="button"
@@ -748,13 +928,14 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         </div>
       )}
 
-      <div className="preview-area" ref={previewAreaRef}>
+      <div className={`preview-area layout-${layout}`} ref={previewAreaRef}>
         {devices.map((device) => {
           const state = states[device.id] || initialDeviceState;
+          const eff = effDevice(device);
           const m = metrics[device.id];
           const fpsVal = fps[device.id];
           const kbOpen = state.keyboardOpen && device.keyboardHeight > 0;
-          const viewportH = kbOpen ? Math.max(200, device.height - device.keyboardHeight) : device.height;
+          const viewportH = kbOpen ? Math.max(200, eff.height - device.keyboardHeight) : eff.height;
           return (
             <div
               key={device.id}
@@ -763,12 +944,74 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               data-device-id={device.id}
               style={{ zoom }}
             >
-              <div className="device-label" style={{ maxWidth: `${device.width}px` }}>
+              <div className="device-label" style={{ maxWidth: `${eff.width}px` }}>
                 <span>
-                  {device.name} <span className="dimensions">{device.width}x{device.height}</span>
+                  {device.name}{' '}
+                  <span className="dimensions">
+                    {eff.width}x{eff.height}
+                    {state.rotated ? ' ⟲' : ''}
+                  </span>
                   {state.title ? <span className="dimensions"> | {state.title}</span> : null}
                 </span>
                 <div className="device-actions">
+                  <button
+                    type="button"
+                    className={`rotate-toggle${state.rotated ? ' active' : ''}`}
+                    onClick={() => toggleRotate(device)}
+                    title={state.rotated ? 'Rotate to portrait' : 'Rotate to landscape'}
+                  >
+                    ⟲
+                  </button>
+                  <div className="device-menu">
+                    <button
+                      type="button"
+                      className={menuFor === device.id ? 'active' : ''}
+                      onClick={() => setMenuFor(menuFor === device.id ? null : device.id)}
+                      title="Device options (color scheme, network)"
+                    >
+                      ⋯
+                    </button>
+                    {menuFor === device.id && (
+                      <div className="device-options">
+                        <div className="device-options-group">
+                          <span>Color scheme</span>
+                          <div className="device-options-row">
+                            {(['auto', 'light', 'dark'] as const).map((scheme) => (
+                              <button
+                                key={scheme}
+                                type="button"
+                                className={state.colorScheme === scheme ? 'active' : ''}
+                                onClick={() => applyColorScheme(device, scheme)}
+                              >
+                                {scheme}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="device-options-group">
+                          <span>Network</span>
+                          <div className="device-options-row">
+                            {(
+                              [
+                                ['online', 'Online'],
+                                ['3g', '3G'],
+                                ['offline', 'Offline'],
+                              ] as const
+                            ).map(([profile, label]) => (
+                              <button
+                                key={profile}
+                                type="button"
+                                className={state.network === profile ? 'active' : ''}
+                                onClick={() => applyNetwork(device, profile)}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   {device.keyboardHeight > 0 && (
                     <button
                       type="button"
@@ -785,14 +1028,14 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 </div>
               </div>
 
-              <DeviceChrome device={device} showFrame={showBezel}>
+              <DeviceChrome device={eff} showFrame={showBezel}>
                 <canvas
                   ref={setCanvasRef(device.id)}
                   className="device-canvas"
                   tabIndex={0}
-                  width={device.width}
+                  width={eff.width}
                   height={viewportH}
-                  style={{ aspectRatio: `${device.width} / ${viewportH}` }}
+                  style={{ aspectRatio: `${eff.width} / ${viewportH}` }}
                   onMouseMove={handlePointer(device, 'mouse')}
                   onMouseDown={handlePointer(device, 'down')}
                   onMouseUp={handlePointer(device, 'up')}

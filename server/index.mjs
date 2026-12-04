@@ -15,7 +15,11 @@ const IDLE_FRAME_MS = Math.round(1000 / CAST_FPS_IDLE);
 const IDLE_EVERY_NTH_FRAME = 15;
 const ACTIVE_WINDOW_MS = 1800;
 const REPAINT_MS_IDLE = 250;
-const BLANK_MAX_BYTES = 2200;
+// A genuinely blank (uniform-color) frame compresses to a size proportional to
+// its pixel count, so the "is this frame blank?" heuristic must scale with the
+// frame area. A fixed threshold drops real frames of sparse pages rendered in
+// a reduced keyboard viewport (e.g. an empty search page) and freezes the UI.
+const blankThreshold = (w, h) => Math.max(600, Math.round((w * h) / 150));
 const BLANK_STREAK_LIMIT = 6;
 const FRAME_MAX_WIDTH = 1280;
 
@@ -90,6 +94,9 @@ class Device {
     this.compatIdentity = false;
     this.cfStreak = 0;
     this.lastKeyboard = null;
+    this.lastKbAt = 0;
+    this.lastKbSig = null;
+    this.kbDismissedSig = null;
     this.monitorTimer = null;
     this.browser = null;
   }
@@ -133,7 +140,13 @@ class Device {
       );
     }
     this.page.on('framenavigated', (f) => {
-      if (f === this.page.mainFrame()) this.url = f.url();
+      if (f === this.page.mainFrame()) {
+        const nextUrl = f.url();
+        this.url = nextUrl;
+        if (!this.navigatingProgrammatically && nextUrl && nextUrl !== 'about:blank') {
+          this.broadcast({ type: 'navigated', url: nextUrl });
+        }
+      }
     });
     this.cdp = await this.context.newCDPSession(this.page);
     await this.alignIdentity(b);
@@ -178,10 +191,12 @@ class Device {
                 ? !el.disabled && !el.readOnly && !NON_TEXT.has((el.type || 'text').toLowerCase())
                 : el.isContentEditable === true;
           if (editable) {
+            const inputType = tag === 'INPUT' ? (el.type || 'text').toLowerCase() : 'text';
             kb = {
               open: true,
-              inputType: tag === 'INPUT' ? (el.type || 'text').toLowerCase() : 'text',
+              inputType,
               enterKeyHint: el.enterKeyHint || (el.form ? 'go' : 'enter'),
+              sig: `${tag}:${inputType}:${el.id || ''}:${el.name || ''}`,
             };
           }
         }
@@ -194,12 +209,30 @@ class Device {
       return;
     }
     if (!state) return;
-    if (JSON.stringify(state.kb) !== JSON.stringify(this.lastKeyboard)) {
-      this.lastKeyboard = state.kb;
-      if (state.kb) {
-        this.broadcast({ type: 'keyboard', ...state.kb });
+    // The server is the single owner of keyboard state: it applies the viewport
+    // change itself and only informs the UI. A close is debounced so a transient
+    // blur during form submit does not resize the viewport back and forth, and
+    // an open is skipped while the user has manually dismissed the keyboard for
+    // that exact field.
+    const now = Date.now();
+    const kbChanged = JSON.stringify(state.kb) !== JSON.stringify(this.lastKeyboard);
+    if (kbChanged) {
+      if (!state.kb && now - (this.lastKbAt || 0) < 250) {
+        // transient blur; keep the keyboard open and re-check on the next tick
+      } else if (state.kb && state.kb.sig && state.kb.sig === this.kbDismissedSig) {
+        // user dismissed the keyboard for this field; stay closed until focus moves
       } else {
-        this.broadcast({ type: 'keyboard', open: false });
+        this.lastKeyboard = state.kb;
+        if (state.kb) {
+          this.lastKbAt = now;
+          this.lastKbSig = state.kb.sig;
+          this.broadcast({ type: 'keyboard', source: 'probe', ...state.kb });
+          await this.setKeyboard(true);
+        } else {
+          this.lastKbSig = null;
+          this.broadcast({ type: 'keyboard', open: false, source: 'probe' });
+          await this.setKeyboard(false);
+        }
       }
     }
     this.cfStreak = state.cf ? this.cfStreak + 1 : 0;
@@ -318,10 +351,17 @@ class Device {
     return false;
   }
 
-  castDimensions() {
-    const w = Math.max(1, Number(this.spec.width) || 1280);
-    const fullH = Math.max(1, Number(this.spec.height) || 800);
+  viewportSize() {
+    const baseW = Math.max(1, Number(this.spec.width) || 1280);
+    const baseH = Math.max(1, Number(this.spec.height) || 800);
+    const w = this.rotated ? baseH : baseW;
+    const fullH = this.rotated ? baseW : baseH;
     const h = this.keyboardOpen ? Math.max(200, fullH - this.keyboardHeight) : fullH;
+    return { w, h, fullH };
+  }
+
+  castDimensions() {
+    const { w, h } = this.viewportSize();
     if (w <= FRAME_MAX_WIDTH) return { maxWidth: w, maxHeight: h };
     return {
       maxWidth: FRAME_MAX_WIDTH,
@@ -329,24 +369,14 @@ class Device {
     };
   }
 
-  async setKeyboard(open, height = 0) {
+  async setRotated(rotated) {
     if (!this.page) return;
-    const nextOpen = !!open;
-    const nextHeight = nextOpen ? Math.max(0, Number(height) || 0) : 0;
-    if (this.keyboardOpen === nextOpen && this.keyboardHeight === nextHeight) return;
-    this.keyboardOpen = nextOpen;
-    this.keyboardHeight = nextHeight;
-    const targetH = nextOpen ? Math.max(200, this.spec.height - nextHeight) : this.spec.height;
+    const next = !!rotated;
+    if (this.rotated === next) return;
+    this.rotated = next;
+    const { w, h } = this.viewportSize();
     try {
-      await this.page.setViewportSize({ width: this.spec.width, height: targetH });
-      if (nextOpen) {
-        await this.page.evaluate(() => {
-          const el = document.activeElement;
-          if (el && typeof el.scrollIntoView === 'function') {
-            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-          }
-        }).catch(() => {});
-      }
+      await this.page.setViewportSize({ width: w, height: h });
       if (!this.fallback && this.hasVisibleClients()) {
         const mode = this.castMode || (this.isActive() ? 'active' : 'idle');
         this.castMode = null;
@@ -357,12 +387,83 @@ class Device {
     } catch {}
   }
 
+  async setColorScheme(scheme) {
+    if (!this.page) return;
+    const next = scheme === 'dark' || scheme === 'light' ? scheme : null;
+    this.colorScheme = next;
+    try {
+      await this.page.emulateMedia({ colorScheme: next });
+    } catch {}
+  }
+
+  async setNetwork(profile) {
+    if (!this.cdp) return;
+    const next = profile === '3g' || profile === 'offline' ? profile : 'online';
+    this.networkProfile = next;
+    try {
+      await this.cdp.send('Network.enable').catch(() => {});
+      if (next === 'offline') {
+        await this.cdp.send('Network.emulateNetworkConditions', {
+          offline: true,
+          latency: 0,
+          downloadThroughput: 0,
+          uploadThroughput: 0,
+        });
+      } else if (next === '3g') {
+        await this.cdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: 150,
+          downloadThroughput: (750 * 1024) / 8,
+          uploadThroughput: (250 * 1024) / 8,
+        });
+      } else {
+        await this.cdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        });
+      }
+    } catch {}
+  }
+
+  async setKeyboard(open, height = 0) {
+    if (!this.page) return;
+    const nextOpen = !!open;
+    const nextHeight = nextOpen ? Math.max(0, Number(height) || this.spec.kbHeight || 0) : 0;
+    if (this.keyboardOpen === nextOpen && this.keyboardHeight === nextHeight) return;
+    this.keyboardOpen = nextOpen;
+    this.keyboardHeight = nextHeight;
+    const { w, h: targetH } = this.viewportSize();
+    try {
+      await this.page.setViewportSize({ width: w, height: targetH });
+      if (nextOpen) {
+        await this.page.evaluate(() => {
+          const el = document.activeElement;
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          }
+        }).catch(() => {});
+      }
+      if (!this.fallback && this.hasVisibleClients()) {
+        const mode = this.castMode || (this.isActive() ? 'active' : 'idle');
+        // Emit one full-size frame BEFORE tearing the cast down, so the UI never
+        // sits on a stale reduced-height frame during the transition.
+        await this.captureOnce(mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED);
+        this.castMode = null;
+        await this.cdp?.send('Page.stopScreencast').catch(() => {});
+        await this.startCast(mode);
+      }
+    } catch {}
+  }
+
   async onCastFrame(ev) {
     this.cdp?.send('Page.screencastFrameAck', { sessionId: ev.sessionId }).catch(() => {});
     if (!this.hasVisibleClients() || this.fallback) return;
     this.lastCastAt = Date.now();
     const buf = Buffer.from(ev.data, 'base64');
-    if (buf.length < BLANK_MAX_BYTES) {
+    const castDims = this.castDimensions();
+    if (buf.length < blankThreshold(castDims.maxWidth, castDims.maxHeight)) {
       this.blankStreak++;
       if (this.blankStreak >= BLANK_STREAK_LIMIT) this.enableFallback();
       return;
@@ -465,7 +566,8 @@ class Device {
         quality,
         scale: this.spec.width > FRAME_MAX_WIDTH ? FRAME_MAX_WIDTH / this.spec.width : 'css',
       });
-      if (buf.length >= BLANK_MAX_BYTES) this.emitFrame(buf, true);
+      const dims = this.castDimensions();
+      if (buf.length >= blankThreshold(dims.maxWidth, dims.maxHeight)) this.emitFrame(buf, true);
     } catch {}
     this.busy = false;
   }
@@ -601,38 +703,41 @@ class Device {
     }
     this.scheduleSettle();
     const p = this.page;
+    const { w: vw, h: vh } = this.viewportSize();
+    const px = typeof ev.rx === 'number' ? Math.max(0, Math.min(vw, Math.round(ev.rx * vw))) : ev.x;
+    const py = typeof ev.ry === 'number' ? Math.max(0, Math.min(vh, Math.round(ev.ry * vh))) : ev.y;
     try {
       switch (ev.kind) {
         case 'mouse':
           if (this.cdp) {
             await this.cdp.send('Input.dispatchMouseEvent', {
               type: 'mouseMoved',
-              x: ev.x,
-              y: ev.y,
+              x: px,
+              y: py,
             });
           } else {
-            await p.mouse.move(ev.x, ev.y);
+            await p.mouse.move(px, py);
           }
           break;
         case 'down':
-          await p.mouse.move(ev.x, ev.y);
+          await p.mouse.move(px, py);
           await p.mouse.down({ button: ev.button || 'left' });
           break;
         case 'up':
-          await p.mouse.move(ev.x, ev.y);
+          await p.mouse.move(px, py);
           await p.mouse.up({ button: ev.button || 'left' });
           break;
         case 'wheel':
           if (this.cdp) {
             await this.cdp.send('Input.dispatchMouseEvent', {
               type: 'mouseWheel',
-              x: ev.x,
-              y: ev.y,
+              x: px,
+              y: py,
               deltaX: ev.dx || 0,
               deltaY: ev.dy || 0,
             });
           } else {
-            await p.mouse.move(ev.x, ev.y);
+            await p.mouse.move(px, py);
             await p.mouse.wheel(ev.dx || 0, ev.dy || 0);
           }
           break;
@@ -668,9 +773,15 @@ class Device {
 
   async reload() {
     if (!this.page) return;
+    const scrollPos = await this.page.evaluate(() => ({ x: window.scrollX, y: window.scrollY })).catch(() => null);
+    this.navigatingProgrammatically = true;
     await this.endStreaming();
     this.broadcast({ type: 'meta', url: this.page.url(), loading: true });
     await this.page.reload({ waitUntil: 'load', timeout: 45000 }).catch(() => {});
+    if (scrollPos && (scrollPos.x > 0 || scrollPos.y > 0)) {
+      await this.page.evaluate((pos) => window.scrollTo(pos.x, pos.y), scrollPos).catch(() => {});
+    }
+    this.navigatingProgrammatically = false;
     this.broadcast({ type: 'meta', url: this.page.url(), loading: false });
     await this.beginStreaming();
   }
@@ -762,7 +873,27 @@ function handle(ws, dev, msg, isReady) {
     return;
   }
   if (raw === 'keyboard') {
-    dev.setKeyboard(!!msg.open, msg.height).catch(() => {});
+    // User-initiated only (the UI no longer echoes probe broadcasts). Turning the
+    // keyboard off pins it closed for the focused field; turning it on clears that.
+    if (msg.open === false) {
+      dev.kbDismissedSig = dev.lastKbSig;
+      dev.setKeyboard(false, 0).catch(() => {});
+    } else {
+      dev.kbDismissedSig = null;
+      dev.setKeyboard(true, msg.height).catch(() => {});
+    }
+    return;
+  }
+  if (raw === 'rotate') {
+    dev.setRotated(!!msg.rotated).catch(() => {});
+    return;
+  }
+  if (raw === 'colorScheme') {
+    dev.setColorScheme(msg.scheme).catch(() => {});
+    return;
+  }
+  if (raw === 'network') {
+    dev.setNetwork(msg.profile).catch(() => {});
     return;
   }
   if (raw === 'debug') {
@@ -913,6 +1044,7 @@ server.on('upgrade', (req, socket, head) => {
       isMobile: url.searchParams.get('mobile') === '1',
       safeTop: Number(url.searchParams.get('safeTop') || 0),
       safeBottom: Number(url.searchParams.get('safeBottom') || 0),
+      kbHeight: Number(url.searchParams.get('kb') || 0),
     };
     const key = deviceKey(sessionId, deviceId);
     const socket = req.socket;
