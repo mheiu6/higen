@@ -11,6 +11,7 @@
     "setup": "playwright install chromium",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "mcp": "node server/mcp.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

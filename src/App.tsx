@@ -1,11 +1,31 @@
-﻿import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import ResponsivePreview from './ResponsivePreview';
+import { DICTS, LANGS, detectLang } from './i18n';
+import type { Lang } from './i18n';
+import {
+  IconArrowsVertical,
+  IconChevronRight,
+  IconCursorClick,
+  IconDevices,
+  IconKeyboard,
+  IconMoon,
+  IconRotate,
+  IconSave,
+  IconSun,
+} from './icons';
+
+const FEATURE_ICONS = [IconDevices, IconArrowsVertical, IconKeyboard, IconRotate, IconSave, IconCursorClick];
 
 export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
   const [view, setView] = useState<'landing' | 'app'>('landing');
+  const [lang, setLang] = useState<Lang>(() => detectLang());
+  const [langOpen, setLangOpen] = useState(false);
+  const langRef = useRef<HTMLDivElement | null>(null);
+
+  const t = DICTS[lang];
 
   const heroCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const heroStageRef = useRef<HTMLDivElement | null>(null);
@@ -14,6 +34,19 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('higen-lang', lang);
+  }, [lang]);
+
+  useEffect(() => {
+    if (!langOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (langRef.current && !langRef.current.contains(e.target as Node)) setLangOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [langOpen]);
 
   useEffect(() => {
     if (view !== 'landing') return;
@@ -75,6 +108,8 @@ export default function App() {
     return <ResponsivePreview onBack={() => setView('landing')} />;
   }
 
+  const activeLang = LANGS.find((l) => l.code === lang)!;
+
   return (
     <div className="page-wrapper">
       <div className="grain-overlay" aria-hidden="true" />
@@ -87,6 +122,49 @@ export default function App() {
           </a>
 
           <nav className="header-nav" aria-label="Primary">
+            <a className="header-link" href="#features">{t.navFeatures}</a>
+            <a className="header-link" href="#how">{t.navHow}</a>
+            <a className="header-link" href="#who">{t.navWho}</a>
+          </nav>
+
+          <div className="header-actions">
+            <div className="lang-menu" ref={langRef}>
+              <button
+                type="button"
+                className={`lang-btn${langOpen ? ' open' : ''}`}
+                aria-haspopup="listbox"
+                aria-expanded={langOpen}
+                onClick={() => setLangOpen((v) => !v)}
+                title="Language"
+              >
+                <span aria-hidden="true">{activeLang.flag}</span>
+                <span>{activeLang.label}</span>
+                <IconChevronRight size={13} className="lang-caret" />
+              </button>
+              {langOpen && (
+                <div className="lang-dropdown" role="listbox">
+                  {LANGS.map((l) => (
+                    <button
+                      key={l.code}
+                      type="button"
+                      role="option"
+                      aria-selected={l.code === lang}
+                      className={`lang-option${l.code === lang ? ' active' : ''}`}
+                      onClick={() => {
+                        setLang(l.code);
+                        setLangOpen(false);
+                      }}
+                    >
+                      <span aria-hidden="true">{l.flag}</span>
+                      <span>{l.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setView('app')}>
+              {t.navWorkspace}
+            </button>
             <button
               type="button"
               className="icon-btn theme-toggle"
@@ -94,19 +172,9 @@ export default function App() {
               title="Switch light or dark theme"
               onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
             >
-              <svg width="19" height="19" viewBox="0 0 256 256" fill="none" aria-hidden="true">
-                <circle cx="128" cy="128" r="56" stroke="currentColor" strokeWidth="18" />
-                <line x1="128" y1="24" x2="128" y2="44" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="128" y1="212" x2="128" y2="232" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="24" y1="128" x2="44" y2="128" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="212" y1="128" x2="232" y2="128" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="54" y1="54" x2="68" y2="68" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="188" y1="188" x2="202" y2="202" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="54" y1="202" x2="68" y2="188" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="188" y1="68" x2="202" y2="54" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-              </svg>
+              {theme === 'light' ? <IconMoon size={19} /> : <IconSun size={19} />}
             </button>
-          </nav>
+          </div>
         </div>
       </header>
 
@@ -116,18 +184,24 @@ export default function App() {
 
           <div className="container hero-grid">
             <div className="hero-copy">
-              <h1 className="hero-title">Preview any site. Any screen.</h1>
-              <p className="hero-sub">
-                Higen lets developers preview websites across iPhones, MacBooks,
-                and Windows devices at once, so you can catch responsive bugs
-                before your users do.
-              </p>
+              <span className="hero-eyebrow">{t.heroEyebrow}</span>
+              <h1 className="hero-title">{t.heroTitle}</h1>
+              <p className="hero-sub">{t.heroSub}</p>
 
               <div className="hero-actions">
                 <button type="button" className="btn btn-primary magnetic-btn" onClick={() => setView('app')}>
-                  Get Started
+                  {t.getStarted}
                 </button>
+                <a className="btn btn-ghost" href="#features">
+                  {t.seeFeatures}
+                </a>
               </div>
+
+              <ul className="hero-badges" aria-label="Highlights">
+                {t.badges.map((b) => (
+                  <li key={b}>{b}</li>
+                ))}
+              </ul>
             </div>
 
             <div className="hero-stage" ref={heroStageRef} id="hero-stage">
@@ -135,7 +209,81 @@ export default function App() {
             </div>
           </div>
         </section>
+
+        <section id="features" className="landing-section">
+          <div className="container">
+            <span className="section-eyebrow">{t.featuresEyebrow}</span>
+            <h2 className="section-title">{t.featuresTitle}</h2>
+            <p className="section-sub">{t.featuresSub}</p>
+            <div className="feature-grid">
+              {t.featureCards.map((f, i) => (
+                <article key={f.title} className="feature-card">
+                  <div className="feature-icon">{(() => {
+                    const Icon = FEATURE_ICONS[i];
+                    return <Icon size={22} />;
+                  })()}</div>
+                  <h3>{f.title}</h3>
+                  <p>{f.text}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section id="how" className="landing-section">
+          <div className="container">
+            <span className="section-eyebrow">{t.howEyebrow}</span>
+            <h2 className="section-title">{t.howTitle}</h2>
+            <div className="steps-grid">
+              {t.steps.map((s, i) => (
+                <article key={s.title} className="step-card">
+                  <span className="step-number">{i + 1}</span>
+                  <h3>{s.title}</h3>
+                  <p>{s.text}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section id="who" className="landing-section">
+          <div className="container">
+            <span className="section-eyebrow">{t.whoEyebrow}</span>
+            <h2 className="section-title">{t.whoTitle}</h2>
+            <div className="persona-grid">
+              {t.personas.map((p, i) => (
+                <article key={p.title} className="persona-card">
+                  <span className="persona-emoji" aria-hidden="true">{['👨‍💻', '🎨', '🧪'][i]}</span>
+                  <h3>{p.title}</h3>
+                  <p>{p.text}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="landing-section">
+          <div className="container">
+            <div className="cta-banner">
+              <h2>{t.ctaTitle}</h2>
+              <p>{t.ctaText}</p>
+              <button type="button" className="btn btn-primary magnetic-btn" onClick={() => setView('app')}>
+                {t.ctaButton}
+              </button>
+            </div>
+          </div>
+        </section>
       </main>
+
+      <footer className="site-footer">
+        <div className="container footer-inner">
+          <div className="brand-lockup">
+            <img src="/logo.png" alt="" style={{ width: '20px', height: 'auto' }} />
+            <span className="brand-wordmark">Higen</span>
+          </div>
+          <p className="footer-note">{t.footerNote}</p>
+        </div>
+      </footer>
     </div>
   );
 }

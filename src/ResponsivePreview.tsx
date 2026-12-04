@@ -1,8 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEVICE_GROUPS, DEVICE_PRESETS, findDevice } from './devices';
-import type { DevicePreset } from './devices';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DEVICE_GROUPS, DEVICE_PRESETS, findDevice, isCustomDevice, makeCustomDevice } from './devices';
+import type { DevicePreset, NotchKind } from './devices';
 import { DeviceChrome } from './DeviceChrome';
 import { VirtualKeyboard } from './VirtualKeyboard';
+import {
+  IconArrowsVertical,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChevronsLeft,
+  IconCursorClick,
+  IconDevices,
+  IconEyeOff,
+  IconFrame,
+  IconKeyboard,
+  IconMoon,
+  IconPlus,
+  IconReload,
+  IconRotate,
+  IconSave,
+  IconSun,
+  IconUnlink,
+} from './icons';
 
 export type { DevicePreset };
 export { DEVICE_PRESETS };
@@ -71,6 +89,15 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     findDevice('macbook-air')!,
   ]);
   const [states, setStates] = useState<Record<string, DeviceState>>({});
+  const [customDevices, setCustomDevices] = useState<DevicePreset[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-custom-devices') || '[]');
+      return Array.isArray(saved) ? saved.filter((d) => isCustomDevice(d)) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showCustomForm, setShowCustomForm] = useState(false);
   const [syncMode, setSyncMode] = useState<SyncMode>(() => {
     const saved = localStorage.getItem('higen-sync');
     return saved === 'scroll' || saved === 'click-scroll' ? saved : 'off';
@@ -123,6 +150,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const lastScrollSend = useRef<Record<string, number>>({});
   const devicesRef = useRef(devices);
   const statesRef = useRef(states);
+  const lastResizeSig = useRef<Record<string, string>>({});
   useEffect(() => {
     showStatsRef.current = showStats;
   }, [showStats]);
@@ -132,6 +160,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   useEffect(() => {
     statesRef.current = states;
   }, [states]);
+  useEffect(() => {
+    localStorage.setItem('higen-custom-devices', JSON.stringify(customDevices));
+  }, [customDevices]);
+
+  const allDevices = useMemo(() => [...DEVICE_PRESETS, ...customDevices], [customDevices]);
+  const findAnyDevice = (id: string) => allDevices.find((d) => d.id === id);
 
   // Effective per-device dimensions: rotation swaps width/height without
   // touching the preset itself.
@@ -151,11 +185,36 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     if (saved) {
       try {
         const ids: string[] = JSON.parse(saved);
-        const restored = ids.map((id) => findDevice(id)).filter(Boolean) as DevicePreset[];
+        const restored = ids.map((id) => findAnyDevice(id)).filter(Boolean) as DevicePreset[];
         if (restored.length) setDevices(restored);
       } catch {}
     }
     if (savedUrl) setUrlInput(savedUrl);
+    // Team-shared workspace: .higen.json provides defaults (only where the
+    // browser has no local memory of its own) and merges custom devices.
+    fetch('/api/config')
+      .then((r) => r.json())
+      .then(({ config }) => {
+        if (!config) return;
+        const fileCustoms: DevicePreset[] = Array.isArray(config.customDevices)
+          ? config.customDevices.filter((d: DevicePreset) => isCustomDevice(d))
+          : [];
+        if (fileCustoms.length) {
+          setCustomDevices((prev) => {
+            const known = new Set(prev.map((d) => d.id));
+            return [...prev, ...fileCustoms.filter((d) => !known.has(d.id))];
+          });
+        }
+        if (!localStorage.getItem('higen-devices') && Array.isArray(config.devices)) {
+          const restored = config.devices
+            .map((id: string) => findAnyDevice(id))
+            .filter(Boolean) as DevicePreset[];
+          if (restored.length) setDevices(restored);
+        }
+        if (!savedUrl && typeof config.url === 'string') setUrlInput(config.url);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -270,6 +329,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       const st = states[d.id] || initialDeviceState;
       const vh =
         st.keyboardOpen && d.keyboardHeight > 0 ? Math.max(200, eff.height - d.keyboardHeight) : eff.height;
+      // Only post a resize when the target surface actually changed — this effect
+      // re-runs on every state update, and flooding the worker with identical
+      // resize messages while it decodes JPEG frames causes visible jank.
+      const sig = `${eff.width}x${vh}`;
+      if (lastResizeSig.current[d.id] === sig) continue;
+      lastResizeSig.current[d.id] = sig;
       worker.postMessage({ type: 'resize', deviceId: d.id, width: eff.width, height: vh });
     }
   }, [devices, states]);
@@ -517,7 +582,13 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           } else {
             void paintFrameFallback(device.id, buf);
           }
-          patchState(device.id, { streaming: true, loading: false, paused: false, error: null });
+          // Streaming flags change rarely — patching state on every frame would
+          // re-render the whole panel tree at the frame rate and jank the UI
+          // exactly when the keyboard transition needs the main thread.
+          const st = statesRef.current[device.id] || initialDeviceState;
+          if (!st.streaming || st.loading || st.paused || st.error) {
+            patchState(device.id, { streaming: true, loading: false, paused: false, error: null });
+          }
           return;
         }
         let msg: Record<string, unknown>;
@@ -630,6 +701,48 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const removeDevice = (id: string) => {
     cleanupDeviceClient(id);
     setDevices((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const [customDraft, setCustomDraft] = useState({
+    name: '',
+    width: 390,
+    height: 844,
+    dpr: 3,
+    type: 'mobile' as 'mobile' | 'tablet' | 'desktop',
+    notch: 'punch-hole' as NotchKind,
+  });
+
+  const addCustomDevice = () => {
+    const device = makeCustomDevice(customDraft);
+    setCustomDevices((prev) => [...prev, device]);
+    toggleDevice(device);
+    setShowCustomForm(false);
+    setCustomDraft((d) => ({ ...d, name: '' }));
+  };
+
+  const removeCustomDevice = (id: string) => {
+    if (devices.some((d) => d.id === id)) cleanupDeviceClient(id);
+    setDevices((prev) => prev.filter((d) => d.id !== id));
+    setCustomDevices((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  // Persist the current workspace to .higen.json (next to package.json) so the
+  // whole team can commit and reuse it.
+  const saveWorkspace = () => {
+    fetch('/api/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        url: activeUrl || urlInput,
+        devices: devices.map((d) => d.id),
+        customDevices,
+        sync: syncMode,
+        layout,
+        theme,
+      }),
+    })
+      .then((r) => (r.ok ? showToast('Workspace saved to .higen.json') : showToast('Could not save .higen.json')))
+      .catch(() => showToast('Could not save .higen.json'));
   };
 
   const getViewportHeight = (device: DevicePreset) => {
@@ -769,17 +882,18 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       {!toolbarHidden ? (
         <div className="toolbar">
           <button type="button" className="btn-back" onClick={onBack}>
-            &lt; Back
+            <IconChevronsLeft />
+            <span>Back</span>
           </button>
           <div className="nav-group">
             <button type="button" onClick={() => navAction('back')} title="Back">
-              &lt;
+              <IconChevronLeft />
             </button>
             <button type="button" onClick={() => navAction('forward')} title="Forward">
-              &gt;
+              <IconChevronRight />
             </button>
             <button type="button" onClick={() => navAction('reload')} title="Reload all">
-              Reload
+              <IconReload />
             </button>
           </div>
           <input
@@ -810,7 +924,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               onClick={() => setDevicesOpen((v) => !v)}
               title="Select devices"
             >
-              Devices ({devices.length}/{limit})
+              <IconDevices />
+              <span>Devices ({devices.length}/{limit})</span>
             </button>
             {devicesOpen && (
               <div className="device-popover">
@@ -834,19 +949,145 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     </div>
                   </div>
                 ))}
+                {customDevices.length > 0 && (
+                  <div className="device-group">
+                    <span className="device-group-label">Custom</span>
+                    <div className="device-group-items">
+                      {customDevices.map((device) => {
+                        const isActive = devices.some((d) => d.id === device.id);
+                        return (
+                          <span key={device.id} className="device-btn-wrap">
+                            <button
+                              type="button"
+                              className={`device-btn${isActive ? ' active' : ''}`}
+                              onClick={() => toggleDevice(device)}
+                            >
+                              {device.name}
+                            </button>
+                            <button
+                              type="button"
+                              className="device-btn-remove"
+                              title="Delete custom device"
+                              aria-label={`Delete ${device.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeCustomDevice(device.id);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="device-group">
+                  <span className="device-group-label">Custom device</span>
+                  {showCustomForm ? (
+                    <div className="custom-device-form">
+                      <input
+                        type="text"
+                        placeholder="Name"
+                        value={customDraft.name}
+                        onChange={(e) => setCustomDraft({ ...customDraft, name: e.target.value })}
+                      />
+                      <div className="custom-device-grid">
+                        <label>
+                          W
+                          <input
+                            type="number"
+                            min={200}
+                            max={2560}
+                            value={customDraft.width}
+                            onChange={(e) => setCustomDraft({ ...customDraft, width: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label>
+                          H
+                          <input
+                            type="number"
+                            min={200}
+                            max={2560}
+                            value={customDraft.height}
+                            onChange={(e) => setCustomDraft({ ...customDraft, height: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label>
+                          DPR
+                          <input
+                            type="number"
+                            min={1}
+                            max={4}
+                            step={0.5}
+                            value={customDraft.dpr}
+                            onChange={(e) => setCustomDraft({ ...customDraft, dpr: Number(e.target.value) })}
+                          />
+                        </label>
+                      </div>
+                      <div className="custom-device-grid">
+                        <select
+                          value={customDraft.type}
+                          onChange={(e) =>
+                            setCustomDraft({ ...customDraft, type: e.target.value as typeof customDraft.type })
+                          }
+                        >
+                          <option value="mobile">Mobile</option>
+                          <option value="tablet">Tablet</option>
+                          <option value="desktop">Desktop</option>
+                        </select>
+                        <select
+                          value={customDraft.notch}
+                          onChange={(e) =>
+                            setCustomDraft({ ...customDraft, notch: e.target.value as NotchKind })
+                          }
+                        >
+                          <option value="none">No cutout</option>
+                          <option value="island">Dynamic island</option>
+                          <option value="notch">Notch</option>
+                          <option value="punch-hole">Punch hole</option>
+                          <option value="home-button">Home button</option>
+                        </select>
+                      </div>
+                      <div className="custom-device-actions">
+                        <button type="button" className="btn-load" onClick={addCustomDevice}>
+                          Add
+                        </button>
+                        <button type="button" onClick={() => setShowCustomForm(false)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" className="device-btn custom-device-add" onClick={() => setShowCustomForm(true)}>
+                      <IconPlus size={12} />
+                      <span>Add device…</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
 
-          <div className="segmented">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={saveWorkspace}
+            title="Save workspace (devices, custom devices, URL) to .higen.json"
+          >
+            <IconSave />
+          </button>
+
+          <div className="segmented" title="Panel sync">
             {(['off', 'scroll', 'click-scroll'] as SyncMode[]).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 className={syncMode === mode ? 'active' : ''}
                 onClick={() => setSyncMode(mode)}
+                title={mode === 'off' ? 'Sync off' : mode === 'scroll' ? 'Scroll sync' : 'Click + scroll sync'}
               >
-                {mode === 'off' ? 'Off' : mode === 'scroll' ? 'Scroll' : 'Click+Scroll'}
+                {mode === 'off' ? <IconUnlink /> : mode === 'scroll' ? <IconArrowsVertical /> : <IconCursorClick />}
               </button>
             ))}
           </div>
@@ -895,7 +1136,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             onClick={() => setShowBezel((v) => !v)}
             title={showBezel ? 'Hide device frames' : 'Show device frames'}
           >
-            {showBezel ? 'Bezel On' : 'Bezel Off'}
+            <IconFrame />
           </button>
           <button
             type="button"
@@ -903,7 +1144,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             title="Toggle theme"
           >
-            {theme === 'dark' ? 'Light' : 'Dark'}
+            {theme === 'dark' ? <IconSun /> : <IconMoon />}
           </button>
           <button
             type="button"
@@ -914,7 +1155,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             }}
             title="Hide toolbar (H)"
           >
-            Hide
+            <IconEyeOff />
           </button>
         </div>
       ) : (
@@ -923,7 +1164,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             Show Bar (H)
           </button>
           <button type="button" onClick={() => navAction('reload')} title="Reload all">
-            Reload
+            <IconReload />
           </button>
         </div>
       )}
@@ -960,7 +1201,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     onClick={() => toggleRotate(device)}
                     title={state.rotated ? 'Rotate to portrait' : 'Rotate to landscape'}
                   >
-                    ⟲
+                    <IconRotate />
                   </button>
                   <div className="device-menu">
                     <button
@@ -1019,7 +1260,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       onClick={() => setKeyboardOpen(device, !kbOpen)}
                       title={kbOpen ? 'Hide virtual keyboard' : 'Show virtual keyboard'}
                     >
-                      {kbOpen ? 'KB On' : 'KB Off'}
+                      <IconKeyboard />
                     </button>
                   )}
                   <button type="button" className="remove-device" onClick={() => removeDevice(device.id)} title="Remove">

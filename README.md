@@ -53,26 +53,54 @@ Enter the URL of the site you are developing, e.g. `http://localhost:3000`, and 
 | Control | Meaning |
 | --- | --- |
 | **Load All** | Open the URL in every panel |
-| **Back / Next / Reload** | Navigation applied to every panel |
+| **← / → / ⟳** | Back, forward and reload applied to every panel |
 | **Devices (N/6)** | Open popover to add or remove panels (max 6) |
-| **Off / Scroll / Click+Scroll** | Sync mode between panels |
-| **Bezel On/Off** | Toggle realistic device frames |
-| **Light / Dark** | Toggle theme |
-| **Hide (`H`)** | Collapse toolbar to a compact floating pill |
+| **Add device…** | Create a custom device (name, width, height, DPR, mobile/tablet/desktop, notch type) — saved in your browser and exportable |
+| **Save (💾)** | Write the current workspace (URL, open devices, custom devices) to `.higen.json` |
+| **Sync icons** | Off — Scroll sync — Click + scroll sync between panels |
+| **Frame icon** | Toggle realistic device frames (bezel) |
+| **Sun / Moon** | Toggle light / dark theme |
+| **Rotate (⟳ per panel)** | Swap portrait ↔ landscape without closing the panel |
+| **Keyboard icon per panel** | Toggle the virtual keyboard |
+| **⋯ per panel** | Color-scheme emulation (auto/light/dark) and network throttling (online/3G/offline) |
+| **Hide (eye icon, `H`)** | Collapse toolbar to a compact floating pill |
 | **`D` (or `Alt+D`)** | Toggle per-device debug stats (FPS, CPU, RAM) |
 
 Panels are focused by clicking. Keyboard input goes to the focused panel.
+
+## Team config (`.higen.json`)
+
+Click the Save button in the toolbar to write the current workspace — URL, open devices and custom devices — to `.higen.json` next to `package.json`. Commit it: teammates who clone the repo start with the same devices and URL. Individual UI state (theme, zoom, sync mode) stays local to each browser.
+
+## Persistent profile (cookies that survive restarts)
+
+By default each panel is an isolated context and all cookies are wiped when the server stops. Run with a persistent profile to keep logins between sessions:
+
+```bash
+# Windows (PowerShell)
+$env:HIGEN_PERSIST='1'; npm run dev
+
+# macOS / Linux
+HIGEN_PERSIST=1 npm run dev
+```
+
+The profile lives in `.higen-profile/` (git-ignored). Note: in this mode all panels share one browser context, so a login performed in one panel is shared by the others — handy for testing an authenticated app on multiple screens at once.
+
+## Cloudflare — honest limits
+
+Higen drives a real, stock Chromium (not a stealth-patched one). It reports a consistent device identity (UA + client hints aligned per panel) and, if a mobile profile gets stuck in a Cloudflare challenge, it retries that panel with a desktop identity while keeping the mobile viewport. That is enough for many challenge loops, but **Higen does not bypass Cloudflare or any anti-bot system**, and sites that fingerprint TLS or run aggressive bot detection may still block it. Use it for developing and testing your own sites.
 
 ## Scripts
 
 | Script | Description |
 | --- | --- |
 | `npm run dev` | Backend + frontend together |
-| `npm run dev:server` | Backend only |
+| `npm run dev:server` | Backend only (`HIGEN_PERSIST=1` for a persistent cookie profile) |
 | `npm run dev:web` | Frontend only |
 | `npm run setup` | Download the Playwright Chromium build |
 | `npm run build` | Type-check and build the frontend |
 | `npm run lint` | Run oxlint |
+| `npm run mcp` | Start the MCP server (stdio) for AI agents |
 
 ## Architecture
 
@@ -85,6 +113,40 @@ src/style.css           theme tokens and workspace styles
 ```
 
 Frames are streamed as JPEG over WebSocket; each panel paints into its own `<canvas>`, so panels can be scaled by CSS without affecting the emulated viewport.
+
+## MCP Server (AI agents)
+
+Higen ships a Model Context Protocol server (`server/mcp.mjs`) so agents such as Cursor or Claude Desktop can drive the device panels directly. It requires the Higen backend to be running (`npm run dev`).
+
+Register it in your MCP client, or add `.mcp.json` (already included in this repo) to your project:
+
+```json
+{
+  "mcpServers": {
+    "higen": {
+      "command": "node",
+      "args": ["server/mcp.mjs"],
+      "env": { "HIGEN_URL": "http://127.0.0.1:8787" }
+    }
+  }
+}
+```
+
+Set `HIGEN_URL` if the controller runs on a different port (`HIGEN_PORT`).
+
+### Tools
+
+| Tool | Description |
+| --- | --- |
+| `higen_health` | Check the controller is alive and how many panels are open |
+| `higen_devices` | List open panels (id, size, mobile flag, URL) |
+| `higen_open_url` | Open/navigate a panel with a device spec (width, height, mobile) |
+| `higen_navigate` | back / forward / reload on a panel |
+| `higen_screenshot` | PNG screenshot of a panel, returned as an image |
+| `higen_evaluate` | Run JavaScript in the page (inspect CSS, layout, DOM) |
+| `higen_close` | Close a panel and free its browser context |
+
+A typical agent loop: `higen_open_url` → `higen_evaluate` (e.g. `getComputedStyle(document.querySelector("h1")).fontSize`) → `higen_screenshot` to visually verify responsive layout — no browser needed on the agent's side.
 
 ## Troubleshooting
 

@@ -221,6 +221,46 @@ export const DEVICE_PRESETS: DevicePreset[] = [
 
 export const findDevice = (id: string) => DEVICE_PRESETS.find((d) => d.id === id);
 
+// Build a full preset from the custom-device form; visual defaults follow the
+// family so the bezel/notch renderer always has sane values.
+export function makeCustomDevice(input: {
+  name: string;
+  width: number;
+  height: number;
+  dpr: number;
+  type: 'mobile' | 'tablet' | 'desktop';
+  notch: NotchKind;
+}): DevicePreset {
+  const type = input.type;
+  const family: DeviceFamily = type === 'mobile' ? 'android' : type === 'tablet' ? 'ipad' : 'laptop';
+  const id = `custom-${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'device'}-${Math.random().toString(36).slice(2, 6)}`;
+  const mobile = type === 'mobile';
+  const tablet = type === 'tablet';
+  return {
+    id,
+    name: input.name.trim() || 'Custom device',
+    width: Math.max(200, Math.min(2560, Math.round(input.width))),
+    height: Math.max(200, Math.min(2560, Math.round(input.height))),
+    dpr: Math.max(1, Math.min(4, input.dpr || (mobile ? 3 : 2))),
+    type,
+    family,
+    notch: input.notch,
+    cornerRadius: mobile ? 34 : tablet ? 22 : 10,
+    screenRadius: mobile ? 26 : tablet ? 18 : 6,
+    safeArea:
+      type === 'desktop'
+        ? { top: 0, bottom: 0 }
+        : input.notch === 'island' || input.notch === 'notch'
+          ? { top: 47, bottom: 34 }
+          : { top: mobile ? 24 : 24, bottom: mobile ? 0 : 20 },
+    bezel: mobile ? 12 : tablet ? 10 : 8,
+    showFrame: mobile,
+    keyboardHeight: type === 'desktop' ? 0 : mobile ? 285 : 310,
+  };
+}
+
+export const isCustomDevice = (d: DevicePreset) => d.id.startsWith('custom-');
+
 export const DEVICE_GROUPS: { label: string; family: DeviceFamily[] }[] = [
   { label: 'iPhone', family: ['iphone'] },
   { label: 'Android', family: ['android'] },

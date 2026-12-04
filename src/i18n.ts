@@ -1,0 +1,332 @@
+// Minimal i18n for the landing page. English is the source of truth.
+export type Lang = 'en' | 'vi' | 'de' | 'zh';
+
+export const LANGS: { code: Lang; flag: string; label: string }[] = [
+  { code: 'en', flag: '🇬🇧', label: 'EN' },
+  { code: 'vi', flag: '🇻🇳', label: 'VI' },
+  { code: 'de', flag: '🇩🇪', label: 'DE' },
+  { code: 'zh', flag: '🇨🇳', label: '中文' },
+];
+
+interface Dict {
+  navFeatures: string;
+  navHow: string;
+  navWho: string;
+  navWorkspace: string;
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSub: string;
+  getStarted: string;
+  seeFeatures: string;
+  badges: [string, string, string];
+  featuresEyebrow: string;
+  featuresTitle: string;
+  featuresSub: string;
+  featureCards: { title: string; text: string }[];
+  howEyebrow: string;
+  howTitle: string;
+  steps: { title: string; text: string }[];
+  whoEyebrow: string;
+  whoTitle: string;
+  personas: { title: string; text: string }[];
+  ctaTitle: string;
+  ctaText: string;
+  ctaButton: string;
+  footerNote: string;
+}
+
+const en: Dict = {
+  navFeatures: 'Features',
+  navHow: 'How it works',
+  navWho: "Who it's for",
+  navWorkspace: 'Open Workspace',
+  heroEyebrow: 'Local · Real browser contexts · No install',
+  heroTitle: 'Preview any site. Any screen.',
+  heroSub:
+    'Higen renders your site in real iPhone, iPad, Android and desktop panels at the same time — streamed from a real Chromium — so you can catch responsive bugs before your users do.',
+  getStarted: 'Get Started',
+  seeFeatures: 'See features',
+  badges: ['Real browser contexts', 'Up to 6 devices', 'Works with localhost'],
+  featuresEyebrow: 'Features',
+  featuresTitle: 'Everything for responsive work',
+  featuresSub: 'Powerful where it matters, simple everywhere else.',
+  featureCards: [
+    {
+      title: 'Up to 6 devices at once',
+      text: 'iPhone, iPad, Android and desktop panels side by side — each one a real Chromium context, not a resized iframe. Media queries and touch behave exactly like the target screen.',
+    },
+    {
+      title: 'Synced scrolling & clicks',
+      text: 'Scroll one panel and every panel follows. Click-sync mode mirrors interactions across devices so you can test a flow once, everywhere.',
+    },
+    {
+      title: 'Virtual keyboard',
+      text: 'A realistic iOS or Android keyboard slides up when an input is focused, shrinking the viewport like a real phone — so your sticky footers and layouts behave.',
+    },
+    {
+      title: 'Rotate, emulate, throttle',
+      text: 'Rotate any panel without reopening it. Emulate dark mode and color schemes, or throttle the network to 3G — per device, independently.',
+    },
+    {
+      title: 'Team workspaces',
+      text: 'Save your device set and URL to a committed .higen.json. Everyone who clones the repo opens the exact same workspace.',
+    },
+    {
+      title: 'MCP server for AI agents',
+      text: 'Let Cursor or Claude open URLs, run page JS and take device screenshots through the built-in MCP tools — your agent can verify responsive layouts itself.',
+    },
+  ],
+  howEyebrow: 'Three steps',
+  howTitle: 'How it works',
+  steps: [
+    {
+      title: 'Launch Higen',
+      text: 'npm run dev and open localhost:5173. No accounts, no configuration, no browser extension.',
+    },
+    {
+      title: 'Enter your URL',
+      text: 'Type any http(s) URL — localhost works — and press Load All. Every panel navigates together.',
+    },
+    {
+      title: 'Compare and interact',
+      text: 'Scroll, click and type on any panel. Rotate, emulate dark mode, throttle to 3G and catch responsive bugs before your users do.',
+    },
+  ],
+  whoEyebrow: 'For everyone',
+  whoTitle: 'Built for the way you work',
+  personas: [
+    { title: 'Developers', text: 'Verify layouts at true device sizes without DevTools or window resizing.' },
+    { title: 'Designers', text: 'See your work inside authentic device frames — rotate and compare in one glance.' },
+    { title: 'QA', text: 'Smoke-test the same page across six screens, with synced interactions.' },
+  ],
+  ctaTitle: 'See both breakpoints at once',
+  ctaText: 'Open the workspace and load your site on every device in one click.',
+  ctaButton: 'Open Workspace',
+  footerNote:
+    'Multi-device previewer for local development. A real-browser tool for testing your own sites — it does not bypass Cloudflare or any anti-bot system.',
+};
+
+const vi: Dict = {
+  navFeatures: 'Tính năng',
+  navHow: 'Cách hoạt động',
+  navWho: 'Dành cho ai',
+  navWorkspace: 'Mở Workspace',
+  heroEyebrow: 'Chạy local · Browser thật · Không cần cài đặt',
+  heroTitle: 'Xem trước mọi trang web. Mọi màn hình.',
+  heroSub:
+    'Higen hiển thị trang của bạn đồng thời trên các khung iPhone, iPad, Android và desktop thật — stream từ Chromium thật — để bạn bắt lỗi responsive trước khi người dùng gặp phải.',
+  getStarted: 'Bắt đầu',
+  seeFeatures: 'Xem tính năng',
+  badges: ['Browser context thật', 'Tối đa 6 thiết bị', 'Hỗ trợ localhost'],
+  featuresEyebrow: 'Tính năng',
+  featuresTitle: 'Đủ mọi thứ cho công việc responsive',
+  featuresSub: 'Mạnh ở chỗ quan trọng, đơn giản ở mọi nơi khác.',
+  featureCards: [
+    {
+      title: 'Tối đa 6 thiết bị cùng lúc',
+      text: 'iPhone, iPad, Android và desktop nằm cạnh nhau — mỗi khung là một Chromium context thật, không phải iframe thu nhỏ. Media query và cảm ứng hoạt động đúng như thiết bị thật.',
+    },
+    {
+      title: 'Đồng bộ cuộn và click',
+      text: 'Cuộn một khung thì mọi khung theo theo. Chế độ click-sync phản chiếu thao tác trên tất cả thiết bị — kiểm thử một lần, áp dụng mọi nơi.',
+    },
+    {
+      title: 'Bàn phím ảo',
+      text: 'Bàn phím iOS hoặc Android trượt lên khi bạn focus vào ô nhập, thu nhỏ viewport như điện thoại thật — để footer dính và layout hoạt động đúng.',
+    },
+    {
+      title: 'Xoay, mô phỏng, giới hạn mạng',
+      text: 'Xoay bất kỳ khung nào mà không cần mở lại. Mô phỏng dark mode và color scheme, hoặc giới hạn mạng 3G — riêng từng thiết bị.',
+    },
+    {
+      title: 'Workspace cho cả team',
+      text: 'Lưu bộ thiết bị và URL vào file .higen.json commit cùng repo. Ai clone repo cũng mở đúng workspace giống hệt.',
+    },
+    {
+      title: 'MCP server cho AI agent',
+      text: 'Cho Cursor hoặc Claude mở URL, chạy JS trong trang và chụp màn hình thiết bị qua bộ tool MCP — AI agent tự kiểm tra layout responsive.',
+    },
+  ],
+  howEyebrow: 'Ba bước',
+  howTitle: 'Cách hoạt động',
+  steps: [
+    {
+      title: 'Khởi chạy Higen',
+      text: 'Chạy npm run dev và mở localhost:5173. Không cần tài khoản, không cấu hình, không extension.',
+    },
+    {
+      title: 'Nhập URL',
+      text: 'Nhập bất kỳ URL http(s) nào — localhost cũng được — rồi nhấn Load All. Mọi khung điều hướng cùng nhau.',
+    },
+    {
+      title: 'So sánh và tương tác',
+      text: 'Cuộn, click và gõ trên bất kỳ khung nào. Xoay, bật dark mode, giới hạn 3G và bắt lỗi responsive trước người dùng.',
+    },
+  ],
+  whoEyebrow: 'Dành cho mọi người',
+  whoTitle: 'Xây dựng theo cách bạn làm việc',
+  personas: [
+    { title: 'Lập trình viên', text: 'Kiểm tra layout ở kích thước thiết bị thật, không cần DevTools hay resize cửa sổ.' },
+    { title: 'Designer', text: 'Xem sản phẩm trong khung thiết bị thật — xoay và so sánh trong một cái nhìn.' },
+    { title: 'QA', text: 'Smoke-test cùng một trang trên sáu màn hình, với thao tác đồng bộ.' },
+  ],
+  ctaTitle: 'Xem cả hai breakpoint cùng lúc',
+  ctaText: 'Mở workspace và load trang của bạn trên mọi thiết bị chỉ bằng một cú click.',
+  ctaButton: 'Mở Workspace',
+  footerNote:
+    'Trình xem trước đa thiết bị cho phát triển local. Công cụ browser thật để test trang của bạn — không vượt qua Cloudflare hay bất kỳ hệ thống chống bot nào.',
+};
+
+const de: Dict = {
+  navFeatures: 'Funktionen',
+  navHow: 'So funktioniert es',
+  navWho: 'Für wen',
+  navWorkspace: 'Workspace öffnen',
+  heroEyebrow: 'Lokal · Echte Browser-Kontexte · Keine Installation',
+  heroTitle: 'Jede Website. Jeder Bildschirm.',
+  heroSub:
+    'Higen zeigt Ihre Website gleichzeitig auf echten iPhone-, iPad-, Android- und Desktop-Panels — gestreamt aus einem echten Chromium — damit Sie Responsive-Bugs finden, bevor Ihre Nutzer sie tun.',
+  getStarted: 'Jetzt starten',
+  seeFeatures: 'Funktionen ansehen',
+  badges: ['Echte Browser-Kontexte', 'Bis zu 6 Geräte', 'Funktioniert mit localhost'],
+  featuresEyebrow: 'Funktionen',
+  featuresTitle: 'Alles für Responsive-Arbeit',
+  featuresSub: 'Stark, wo es zählt — einfach überall sonst.',
+  featureCards: [
+    {
+      title: 'Bis zu 6 Geräte gleichzeitig',
+      text: 'iPhone, iPad, Android und Desktop nebeneinander — jedes Panel ein echter Chromium-Kontext, kein verkleinertes iframe. Media Queries und Touch verhalten sich exakt wie auf dem Zielgerät.',
+    },
+    {
+      title: 'Synchronisiertes Scrollen & Klicken',
+      text: 'Scrollen Sie in einem Panel und alle folgen. Der Klick-Sync spiegelt Interaktionen auf alle Geräte — einmal testen, überall prüfen.',
+    },
+    {
+      title: 'Virtuelle Tastatur',
+      text: 'Eine realistische iOS- oder Android-Tastatur erscheint beim Fokussieren eines Eingabefelds und verkleinert den Viewport wie ein echtes Telefon.',
+    },
+    {
+      title: 'Drehen, emulieren, drosseln',
+      text: 'Drehen Sie jedes Panel ohne Neustart. Emulieren Sie Dark Mode und Farbschemata oder drosseln Sie auf 3G — pro Gerät, unabhängig.',
+    },
+    {
+      title: 'Team-Workspaces',
+      text: 'Speichern Sie Ihr Geräte-Set und die URL in einer committed .higen.json. Wer das Repo klont, öffnet exakt denselben Workspace.',
+    },
+    {
+      title: 'MCP-Server für KI-Agenten',
+      text: 'Lassen Sie Cursor oder Claude URLs öffnen, Seiten-JS ausführen und Geräte-Screenshots machen — Ihr Agent prüft Responsive-Layouts selbst.',
+    },
+  ],
+  howEyebrow: 'Drei Schritte',
+  howTitle: 'So funktioniert es',
+  steps: [
+    {
+      title: 'Higen starten',
+      text: 'npm run dev ausführen und localhost:5173 öffnen. Keine Konten, keine Konfiguration, keine Browser-Erweiterung.',
+    },
+    {
+      title: 'URL eingeben',
+      text: 'Geben Sie eine beliebige http(s)-URL ein — localhost funktioniert — und drücken Sie Load All. Alle Panels navigieren zusammen.',
+    },
+    {
+      title: 'Vergleichen und interagieren',
+      text: 'Scrollen, klicken und tippen Sie in jedem Panel. Drehen, Dark Mode emulieren, auf 3G drosseln — und Bugs finden, bevor die Nutzer es tun.',
+    },
+  ],
+  whoEyebrow: 'Für alle',
+  whoTitle: 'Gebaut für Ihre Arbeitsweise',
+  personas: [
+    { title: 'Entwickler', text: 'Layouts in echten Gerätegrößen prüfen — ohne DevTools oder Fenster-Resize.' },
+    { title: 'Designer', text: 'Ihre Arbeit in authentischen Geräte-Rahmen sehen — drehen und vergleichen auf einen Blick.' },
+    { title: 'QA', text: 'Dieselbe Seite auf sechs Bildschirmen testen — mit synchronisierten Interaktionen.' },
+  ],
+  ctaTitle: 'Beide Breakpoints auf einen Blick',
+  ctaText: 'Öffnen Sie den Workspace und laden Sie Ihre Website mit einem Klick auf allen Geräten.',
+  ctaButton: 'Workspace öffnen',
+  footerNote:
+    'Multi-Geräte-Previewer für die lokale Entwicklung. Ein Echt-Browser-Werkzeug zum Testen Ihrer eigenen Websites — es umgeht weder Cloudflare noch Anti-Bot-Systeme.',
+};
+
+const zh: Dict = {
+  navFeatures: '功能',
+  navHow: '使用方法',
+  navWho: '适合谁',
+  navWorkspace: '打开工作区',
+  heroEyebrow: '本地运行 · 真实浏览器上下文 · 无需安装',
+  heroTitle: '预览任何网站。任何屏幕。',
+  heroSub:
+    'Higen 同时在真实的 iPhone、iPad、Android 和桌面面板中渲染您的网站 — 由真实 Chromium 串流 — 让您在用户之前发现响应式问题。',
+  getStarted: '开始使用',
+  seeFeatures: '查看功能',
+  badges: ['真实浏览器上下文', '最多 6 台设备', '支持 localhost'],
+  featuresEyebrow: '功能',
+  featuresTitle: '响应式开发所需的一切',
+  featuresSub: '关键之处强大，其余之处简单。',
+  featureCards: [
+    {
+      title: '最多 6 台设备同时显示',
+      text: 'iPhone、iPad、Android 和桌面面板并排显示 — 每个面板都是真实的 Chromium 上下文，而非缩小的 iframe。媒体查询和触摸行为与目标设备完全一致。',
+    },
+    {
+      title: '滚动与点击同步',
+      text: '滚动一个面板，所有面板跟随。点击同步模式将操作镜像到所有设备 — 测试一次，处处验证。',
+    },
+    {
+      title: '虚拟键盘',
+      text: '输入框聚焦时弹出逼真的 iOS 或 Android 键盘，像真手机一样缩小视口 — 让吸底布局的表现真实可信。',
+    },
+    {
+      title: '旋转、模拟、限速',
+      text: '无需重开面板即可旋转。单独模拟深色模式和配色方案，或将网络限速至 3G — 每台设备独立设置。',
+    },
+    {
+      title: '团队工作区',
+      text: '将设备组合和 URL 保存到提交到仓库的 .higen.json。任何人克隆仓库都会打开完全相同的工作区。',
+    },
+    {
+      title: '面向 AI 代理的 MCP 服务器',
+      text: '让 Cursor 或 Claude 通过内置的 MCP 工具打开 URL、执行页面 JS 并截取设备屏幕 — AI 代理可以自行验证响应式布局。',
+    },
+  ],
+  howEyebrow: '三个步骤',
+  howTitle: '使用方法',
+  steps: [
+    {
+      title: '启动 Higen',
+      text: '运行 npm run dev 并打开 localhost:5173。无需账号、无需配置、无需浏览器扩展。',
+    },
+    {
+      title: '输入网址',
+      text: '输入任意 http(s) 网址 — localhost 也可以 — 然后按 Load All。所有面板一起导航。',
+    },
+    {
+      title: '对比与交互',
+      text: '在任意面板滚动、点击和输入。旋转、模拟深色模式、限速 3G — 在用户之前发现响应式问题。',
+    },
+  ],
+  whoEyebrow: '适合每个人',
+  whoTitle: '为你的工作方式而建',
+  personas: [
+    { title: '开发者', text: '以真实设备尺寸验证布局，无需 DevTools 或调整窗口大小。' },
+    { title: '设计师', text: '在真实的设备边框中查看作品 — 一眼旋转、对比。' },
+    { title: '测试', text: '在六块屏幕上对同一页面进行冒烟测试，交互完全同步。' },
+  ],
+  ctaTitle: '同时查看两个断点',
+  ctaText: '打开工作区，一键在所有设备上加载您的网站。',
+  ctaButton: '打开工作区',
+  footerNote:
+    '面向本地开发的多设备预览器。用于测试自己网站的真实浏览器工具 — 它不会绕过 Cloudflare 或任何反机器人系统。',
+};
+
+export const DICTS: Record<Lang, Dict> = { en, vi, de, zh };
+
+export const detectLang = (): Lang => {
+  const saved = localStorage.getItem('higen-lang');
+  if (saved && saved in DICTS) return saved as Lang;
+  const nav = navigator.language.slice(0, 2);
+  if (nav === 'vi') return 'vi';
+  if (nav === 'de') return 'de';
+  if (nav === 'zh') return 'zh';
+  return 'en';
+};

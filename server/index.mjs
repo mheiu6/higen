@@ -1,5 +1,8 @@
 import http from 'node:http';
 import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
@@ -28,19 +31,46 @@ let launching = null;
 let browserCdp = null;
 const devices = new Map();
 
+// Opt-in persistent profile (HIGEN_PERSIST=1): one Chromium user-data dir at
+// .higen-profile/ holds cookies + localStorage across restarts. All panels
+// become pages in one shared context, so a login in one panel is visible in
+// the others. Default (ephemeral) mode keeps the old one-context-per-device
+// isolation.
+const PERSIST = process.env.HIGEN_PERSIST === '1';
+const PROFILE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.higen-profile');
+let persistContext = null;
+const LAUNCH_ARGS = [
+  '--disable-blink-features=AutomationControlled',
+  '--disable-dev-shm-usage',
+  '--no-first-run',
+  '--no-sandbox',
+];
+
 async function getBrowser() {
+  if (PERSIST) {
+    if (persistContext) return persistContext;
+    persistContext = await chromium.launchPersistentContext(PROFILE_DIR, {
+      channel: 'chromium',
+      headless: true,
+      viewport: null,
+      args: LAUNCH_ARGS,
+    });
+    browser = persistContext.browser();
+    browserCdp = await browser.newBrowserCDPSession().catch(() => null);
+    persistContext.on('close', () => {
+      persistContext = null;
+      browser = null;
+      browserCdp = null;
+    });
+    return persistContext;
+  }
   if (browser) return browser;
   if (launching) return launching;
   launching = chromium
     .launch({
       channel: 'chromium',
       headless: true,
-      args: [
-        '--disable-blink-features=AutomationControlled',
-        '--disable-dev-shm-usage',
-        '--no-first-run',
-        '--no-sandbox',
-      ],
+      args: LAUNCH_ARGS,
     })
     .then(async (b) => {
       browser = b;
@@ -91,6 +121,7 @@ class Device {
     this.stats = { cpuPct: 0, ramMb: 0 };
     this.keyboardOpen = false;
     this.keyboardHeight = 0;
+    this.sharedProfile = false;
     this.compatIdentity = false;
     this.cfStreak = 0;
     this.lastKeyboard = null;
@@ -103,20 +134,32 @@ class Device {
 
   async open(url) {
     const b = await getBrowser();
-    this.browser = b;
+    this.browser = PERSIST && persistContext ? persistContext.browser() : b;
     const mobile = !!this.spec.isMobile;
-    this.context = await b.newContext({
-      viewport: { width: this.spec.width, height: this.spec.height },
-      deviceScaleFactor: 1,
-      isMobile: mobile,
-      hasTouch: mobile,
-      ignoreHTTPSErrors: true,
-    });
-    this.page = await this.context.newPage();
+    if (PERSIST && persistContext) {
+      // Shared persistent profile: every panel is a page in one context, so
+      // cookies and localStorage survive restarts (and are shared between
+      // panels — log in once, every device sees the session).
+      this.sharedProfile = true;
+      this.context = persistContext;
+      this.page = await this.context.newPage();
+      await this.page.setViewportSize({ width: this.spec.width, height: this.spec.height }).catch(() => {});
+    } else {
+      this.context = await b.newContext({
+        viewport: { width: this.spec.width, height: this.spec.height },
+        deviceScaleFactor: 1,
+        isMobile: mobile,
+        hasTouch: mobile,
+        ignoreHTTPSErrors: true,
+      });
+      this.page = await this.context.newPage();
+    }
     if (mobile && this.spec.safeTop) {
       const top = Number(this.spec.safeTop) || 0;
       const bottom = Number(this.spec.safeBottom) || 0;
-      await this.context.addInitScript(
+      // On a shared profile this must be page-scoped, not context-scoped — each
+      // panel has its own safe-area values.
+      await (this.sharedProfile ? this.page : this.context).addInitScript(
         ({ top, bottom }) => {
           const apply = () => {
             for (const side of ['top', 'right', 'bottom', 'left']) {
@@ -149,7 +192,12 @@ class Device {
       }
     });
     this.cdp = await this.context.newCDPSession(this.page);
-    await this.alignIdentity(b);
+    if (this.sharedProfile && mobile) {
+      // A shared persistent context cannot set isMobile/hasTouch per page, so
+      // touch emulation is applied through CDP for this page only.
+      await this.cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }).catch(() => {});
+    }
+    await this.alignIdentity(this.browser);
     await this.cdp.send('Performance.enable').catch(() => {});
     await this.sampleMetrics();
     this.cdp.on('Page.screencastFrame', (ev) => this.onCastFrame(ev));
@@ -809,7 +857,8 @@ class Device {
     this.stopMonitor();
     await this.endStreaming();
     try {
-      if (this.context) await this.context.close();
+      if (this.context && !this.sharedProfile) await this.context.close();
+      else if (this.page) await this.page.close().catch(() => {});
     } catch {}
     this.clients.clear();
     this.clientVisibility.clear();
@@ -990,6 +1039,32 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       return json(res, 200, { url: normalizeUrl(body.url) });
     }
+    // Shared workspace config: .higen.json next to package.json, intended to be
+    // committed so the whole team opens the same devices with the same URL.
+    if (url.pathname === '/api/config') {
+      const file = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.higen.json');
+      if (req.method === 'GET') {
+        try {
+          const raw = await fs.readFile(file, 'utf8');
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return json(res, 200, { ok: true, config: parsed });
+          }
+          return json(res, 200, { ok: true, config: null });
+        } catch {
+          return json(res, 200, { ok: true, config: null });
+        }
+      }
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const cfg = body && typeof body === 'object' ? body : {};
+        if (JSON.stringify(cfg).length > 65536) {
+          return json(res, 413, { error: 'Config too large (64KB max)' });
+        }
+        await fs.writeFile(file, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+        return json(res, 200, { ok: true });
+      }
+    }
     if (url.pathname === '/api/device/open' && req.method === 'POST') {
       const body = await readBody(req);
       const key = deviceKey(body.sessionId, body.deviceId);
@@ -1020,6 +1095,45 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true, data: await dev.screenshot() });
       }
       return json(res, 200, { ok: true, ...dev.info() });
+    }
+    if (url.pathname === '/api/devices') {
+      const list = [];
+      for (const dev of devices.values()) {
+        list.push({ ...dev.info(), mobile: !!dev.spec.isMobile, clients: dev.clients.size });
+      }
+      return json(res, 200, { ok: true, devices: list });
+    }
+    if (url.pathname === '/api/device/nav' && req.method === 'POST') {
+      const body = await readBody(req);
+      const dev = devices.get(deviceKey(body.sessionId, body.deviceId));
+      if (!dev) return json(res, 404, { error: 'Device not found' });
+      if (!['back', 'forward', 'reload'].includes(body.action)) {
+        return json(res, 400, { error: 'action must be back | forward | reload' });
+      }
+      await dev.input({ kind: body.action });
+      return json(res, 200, { ok: true, url: dev.page?.url() || dev.url });
+    }
+    if (url.pathname === '/api/device/eval' && req.method === 'POST') {
+      const body = await readBody(req);
+      const dev = devices.get(deviceKey(body.sessionId, body.deviceId));
+      if (!dev) return json(res, 404, { error: 'Device not found' });
+      if (!dev.page) return json(res, 400, { error: 'Device has no page' });
+      if (typeof body.expression !== 'string' || body.expression.length > 100000) {
+        return json(res, 400, { error: 'expression must be a string (max 100k chars)' });
+      }
+      try {
+        const result = await dev.page.evaluate(body.expression);
+        let serialized;
+        try {
+          serialized = JSON.stringify(result);
+        } catch {
+          serialized = String(result);
+        }
+        if (serialized.length > 200000) serialized = serialized.slice(0, 200000) + '...[truncated]';
+        return json(res, 200, { ok: true, result: serialized });
+      } catch (err) {
+        return json(res, 200, { ok: false, error: String(err.message || err).slice(0, 500) });
+      }
     }
     return json(res, 404, { error: 'Not found' });
   } catch (err) {
