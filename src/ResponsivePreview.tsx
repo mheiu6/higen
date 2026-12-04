@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEVICE_GROUPS, DEVICE_PRESETS, findDevice } from './devices';
 import type { DevicePreset } from './devices';
 import { DeviceChrome } from './DeviceChrome';
+import { VirtualKeyboard } from './VirtualKeyboard';
 
 export type { DevicePreset };
 export { DEVICE_PRESETS };
@@ -29,6 +30,9 @@ interface DeviceState {
   streaming: boolean;
   loading: boolean;
   paused: boolean;
+  keyboardOpen: boolean;
+  inputType?: string;
+  enterKeyHint?: string;
   error: string | null;
   title: string;
 }
@@ -43,6 +47,7 @@ const initialDeviceState: DeviceState = {
   streaming: false,
   loading: true,
   paused: false,
+  keyboardOpen: false,
   error: null,
   title: '',
 };
@@ -74,6 +79,10 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const [toolbarHidden, setToolbarHidden] = useState<boolean>(
     () => localStorage.getItem('higen-toolbar-hidden') === '1',
   );
+  const [zoom, setZoom] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('higen-zoom'));
+    return saved >= 0.4 && saved <= 1.6 ? saved : 1;
+  });
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [showStats, setShowStats] = useState(false);
@@ -134,6 +143,10 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   useEffect(() => {
     localStorage.setItem('higen-toolbar-hidden', toolbarHidden ? '1' : '0');
   }, [toolbarHidden]);
+
+  useEffect(() => {
+    localStorage.setItem('higen-zoom', String(zoom));
+  }, [zoom]);
 
   const drawBitmapToCanvas = useCallback((deviceId: string, bitmap: ImageBitmap, w: number, h: number) => {
     const canvas = canvasRefs.current[deviceId];
@@ -326,6 +339,21 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     setStates((prev) => ({ ...prev, [deviceId]: { ...(prev[deviceId] || initialDeviceState), ...patch } }));
   }, []);
 
+  const setKeyboardOpen = useCallback(
+    (device: DevicePreset, open: boolean, meta?: { inputType?: string; enterKeyHint?: string }) => {
+      if (device.keyboardHeight <= 0) return;
+      patchState(device.id, {
+        keyboardOpen: open,
+        ...(meta ? { inputType: meta.inputType, enterKeyHint: meta.enterKeyHint } : {}),
+      });
+      const ws = socketsRef.current[device.id];
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'keyboard', open, height: open ? device.keyboardHeight : 0 }));
+      }
+    },
+    [patchState],
+  );
+
   const sendEvent = useCallback((deviceId: string, event: Record<string, unknown>) => {
     const ws = socketsRef.current[deviceId];
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event }));
@@ -402,6 +430,11 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               mode: String(msg.mode || 'idle'),
             },
           }));
+        } else if (msg.type === 'keyboard') {
+          setKeyboardOpen(device, msg.open === true, {
+            inputType: String(msg.inputType || 'text'),
+            enterKeyHint: String(msg.enterKeyHint || 'enter'),
+          });
         } else if (msg.type === 'warning') {
           showToast(`${device.name}: ${String(msg.message)}`);
         } else if (msg.type === 'error') {
@@ -411,7 +444,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       ws.onclose = () => patchState(device.id, { streaming: false });
       ws.onerror = () => patchState(device.id, { error: 'Backend unreachable. Is `npm run dev` running?' });
     },
-    [paintFrameFallback, patchState, showToast],
+    [paintFrameFallback, patchState, setKeyboardOpen, showToast],
   );
 
   const loadAll = useCallback(
@@ -480,13 +513,19 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     setDevices((prev) => prev.filter((d) => d.id !== id));
   };
 
+  const getViewportHeight = (device: DevicePreset) =>
+    states[device.id]?.keyboardOpen && device.keyboardHeight > 0
+      ? Math.max(200, device.height - device.keyboardHeight)
+      : device.height;
+
   const toViewport = (device: DevicePreset, canvas: HTMLCanvasElement, ev: { clientX: number; clientY: number }) => {
     const rect = canvas.getBoundingClientRect();
+    const vh = getViewportHeight(device);
     const x = ((ev.clientX - rect.left) / rect.width) * device.width;
-    const y = ((ev.clientY - rect.top) / rect.height) * device.height;
+    const y = ((ev.clientY - rect.top) / rect.height) * vh;
     return {
       x: Math.max(0, Math.min(device.width, Math.round(x))),
-      y: Math.max(0, Math.min(device.height, Math.round(y))),
+      y: Math.max(0, Math.min(vh, Math.round(y))),
     };
   };
 
@@ -518,9 +557,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const handleWheel = (device: DevicePreset) => (ev: React.WheelEvent) => {
     const canvas = canvasRefs.current[device.id];
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.round(((ev.clientX - rect.left) / rect.width) * device.width);
-    const y = Math.round(((ev.clientY - rect.top) / rect.height) * device.height);
+    const { x, y } = toViewport(device, canvas, ev);
     sendEvent(device.id, { kind: 'wheel', x, y, dx: ev.deltaX, dy: ev.deltaY });
     if (syncMode !== 'off') {
       const now = Date.now();
@@ -648,6 +685,30 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               </button>
             ))}
           </div>
+          <div className="segmented zoom-group" title="Workspace zoom">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
+              title="Zoom out"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              className={zoom === 1 ? 'active' : ''}
+              onClick={() => setZoom(1)}
+              title="Reset zoom (100%)"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
+              title="Zoom in"
+            >
+              +
+            </button>
+          </div>
           <button
             type="button"
             className={`icon-btn toggle${showBezel ? ' on' : ''}`}
@@ -692,14 +753,32 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           const state = states[device.id] || initialDeviceState;
           const m = metrics[device.id];
           const fpsVal = fps[device.id];
+          const kbOpen = state.keyboardOpen && device.keyboardHeight > 0;
+          const viewportH = kbOpen ? Math.max(200, device.height - device.keyboardHeight) : device.height;
           return (
-            <div key={device.id} className="device-frame" ref={setFrameRef(device.id)} data-device-id={device.id}>
+            <div
+              key={device.id}
+              className="device-frame"
+              ref={setFrameRef(device.id)}
+              data-device-id={device.id}
+              style={{ zoom }}
+            >
               <div className="device-label" style={{ maxWidth: `${device.width}px` }}>
                 <span>
                   {device.name} <span className="dimensions">{device.width}x{device.height}</span>
                   {state.title ? <span className="dimensions"> | {state.title}</span> : null}
                 </span>
                 <div className="device-actions">
+                  {device.keyboardHeight > 0 && (
+                    <button
+                      type="button"
+                      className={`kb-toggle${kbOpen ? ' active' : ''}`}
+                      onClick={() => setKeyboardOpen(device, !kbOpen)}
+                      title={kbOpen ? 'Hide virtual keyboard' : 'Show virtual keyboard'}
+                    >
+                      {kbOpen ? 'KB On' : 'KB Off'}
+                    </button>
+                  )}
                   <button type="button" className="remove-device" onClick={() => removeDevice(device.id)} title="Remove">
                     X
                   </button>
@@ -712,8 +791,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                   className="device-canvas"
                   tabIndex={0}
                   width={device.width}
-                  height={device.height}
-                  style={{ aspectRatio: `${device.width} / ${device.height}` }}
+                  height={viewportH}
+                  style={{ aspectRatio: `${device.width} / ${viewportH}` }}
                   onMouseMove={handlePointer(device, 'mouse')}
                   onMouseDown={handlePointer(device, 'down')}
                   onMouseUp={handlePointer(device, 'up')}
@@ -721,6 +800,23 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                   onKeyDown={handleKey(device)}
                   onContextMenu={(e) => e.preventDefault()}
                 />
+                {kbOpen && (
+                  <VirtualKeyboard
+                    family={device.family}
+                    height={device.keyboardHeight}
+                    enterKeyHint={state.enterKeyHint}
+                    inputType={state.inputType}
+                    onType={(text) => {
+                      sendEvent(device.id, { kind: 'type', text });
+                      if (syncMode === 'click-scroll') sendToAll({ kind: 'type', text }, device.id);
+                    }}
+                    onKey={(key) => {
+                      sendEvent(device.id, { kind: 'key', action: 'press', key });
+                      if (syncMode === 'click-scroll') sendToAll({ kind: 'key', action: 'press', key }, device.id);
+                    }}
+                    onDismiss={() => setKeyboardOpen(device, false)}
+                  />
+                )}
                 {showStats && (
                   <div className="fps-badge">
                     {fpsVal !== undefined ? `${fpsVal} fps` : '— fps'}

@@ -937,3 +937,245 @@ body {
   border-color: var(--hi-accent);
   color: var(--hi-text);
 }
+
+
+/* ============ Virtual Keyboards (iOS / iPadOS / Android) ============ */
+.kb-toggle {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hi-border);
+  background: var(--hi-panel-2);
+  color: var(--hi-text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.kb-toggle:hover {
+  border-color: var(--hi-accent);
+  color: var(--hi-text);
+}
+
+.kb-toggle.active {
+  background: var(--hi-accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.vk-root {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 4px 4px 6px;
+  user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Roboto', 'Segoe UI', sans-serif;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.vk-iphone,
+.vk-ipad {
+  background: #d1d3d9;
+  color: #000;
+}
+
+[data-theme='dark'] .vk-iphone,
+[data-theme='dark'] .vk-ipad {
+  background: #2b2b2e;
+  color: #fff;
+}
+
+.vk-android {
+  background: #eceff1;
+  color: #1f1f1f;
+  padding: 4px 5px 8px;
+}
+
+[data-theme='dark'] .vk-android {
+  background: #1f2226;
+  color: #e8eaed;
+}
+
+.vk-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.vk-strip-pill {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #4285f4;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vk-strip-word {
+  flex: 1;
+  text-align: center;
+  font-size: 13px;
+}
+
+.vk-strip-sep {
+  width: 1px;
+  height: 14px;
+  background: rgba(128, 128, 128, 0.35);
+}
+
+.vk-row {
+  display: flex;
+  gap: 5px;
+  justify-content: center;
+  flex: 1;
+  max-height: 44px;
+  margin: 2px 0;
+}
+
+.vk-row-mid {
+  padding: 0 14px;
+}
+
+.vk-ipad .vk-row-mid {
+  padding: 0 20px;
+}
+
+.vk-key {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  border-radius: 5px;
+  background: #ffffff;
+  color: inherit;
+  font-size: 18px;
+  font-weight: 400;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: transform 0.05s ease, filter 0.05s ease;
+}
+
+.vk-key:active {
+  transform: scale(0.95);
+  filter: brightness(0.9);
+}
+
+[data-theme='dark'] .vk-iphone .vk-key,
+[data-theme='dark'] .vk-ipad .vk-key {
+  background: #535356;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.55);
+}
+
+.vk-fn {
+  background: #adb3be;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+[data-theme='dark'] .vk-iphone .vk-fn,
+[data-theme='dark'] .vk-ipad .vk-fn {
+  background: #3a3a3d;
+}
+
+.vk-shift.active {
+  background: #ffffff;
+  color: #000;
+}
+
+.vk-shift,
+.vk-del {
+  flex: 1.35;
+}
+
+.vk-mode,
+.vk-globe {
+  flex: 1.25;
+}
+
+.vk-space {
+  flex: 5;
+  font-size: 14px;
+}
+
+.vk-ret {
+  flex: 2.1;
+  font-size: 14px;
+}
+
+.vk-ipad-tab,
+.vk-ipad-del {
+  flex: 1.5;
+}
+
+.vk-ipad-ret {
+  flex: 1.9;
+}
+
+.vk-dismiss {
+  flex: 1.35;
+}
+
+.vk-accent {
+  background: #007aff !important;
+  color: #fff !important;
+}
+
+/* Android Gboard specific */
+.vk-android .vk-row {
+  gap: 4px;
+}
+
+.vk-android .vk-key {
+  border-radius: 7px;
+  background: #ffffff;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.18);
+  font-size: 17px;
+}
+
+[data-theme='dark'] .vk-android .vk-key {
+  background: #35383d;
+  box-shadow: none;
+}
+
+.vk-android .vk-fn {
+  background: #d8dde2;
+}
+
+[data-theme='dark'] .vk-android .vk-fn {
+  background: #2b2e33;
+}
+
+.vk-android .vk-key-num {
+  font-size: 13px;
+  background: transparent !important;
+  box-shadow: none !important;
+  opacity: 0.85;
+}
+
+.vk-android .vk-space {
+  border-radius: 18px;
+}
+
+.vk-android .vk-ret {
+  border-radius: 18px;
+  background: #8ab4f8 !important;
+  color: #0b192c !important;
+  font-weight: 600;
+}
+
+.vk-home-pad {
+  height: 14px;
+  flex-shrink: 0;
+}

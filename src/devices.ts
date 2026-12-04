@@ -15,6 +15,7 @@ export interface DevicePreset {
   safeArea: { top: number; bottom: number };
   bezel: number;
   showFrame: boolean;
+  keyboardHeight: number;
   pixelRatio?: number;
 }
 
@@ -38,6 +39,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: IPHONE_SE_SAFE,
     bezel: 16,
     showFrame: true,
+    keyboardHeight: 260,
   },
   {
     id: 'iphone-14',
@@ -53,6 +55,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: IPHONE_NOTCH_SAFE,
     bezel: 14,
     showFrame: true,
+    keyboardHeight: 291,
   },
   {
     id: 'iphone-14pm',
@@ -68,6 +71,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: IPHONE_ISLAND_SAFE,
     bezel: 14,
     showFrame: true,
+    keyboardHeight: 300,
   },
   {
     id: 'iphone-11',
@@ -83,6 +87,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: IPHONE_NOTCH_SAFE,
     bezel: 16,
     showFrame: true,
+    keyboardHeight: 291,
   },
   {
     id: 'pixel-7',
@@ -98,6 +103,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: ANDROID_SAFE,
     bezel: 12,
     showFrame: true,
+    keyboardHeight: 285,
   },
   {
     id: 'galaxy-s23',
@@ -113,6 +119,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: ANDROID_SAFE,
     bezel: 12,
     showFrame: true,
+    keyboardHeight: 280,
   },
   {
     id: 'fold',
@@ -128,6 +135,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: { top: 20, bottom: 0 },
     bezel: 10,
     showFrame: true,
+    keyboardHeight: 260,
   },
   {
     id: 'ipad-mini',
@@ -143,6 +151,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: { top: 24, bottom: 20 },
     bezel: 10,
     showFrame: false,
+    keyboardHeight: 310,
   },
   {
     id: 'ipad-pro',
@@ -158,6 +167,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: { top: 24, bottom: 20 },
     bezel: 10,
     showFrame: false,
+    keyboardHeight: 340,
   },
   {
     id: 'macbook-air',
@@ -173,6 +183,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: { top: 0, bottom: 0 },
     bezel: 8,
     showFrame: false,
+    keyboardHeight: 0,
   },
   {
     id: 'macbook-pro',
@@ -188,6 +199,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: { top: 0, bottom: 0 },
     bezel: 8,
     showFrame: false,
+    keyboardHeight: 0,
   },
   {
     id: 'windows-fhd',
@@ -203,6 +215,7 @@ export const DEVICE_PRESETS: DevicePreset[] = [
     safeArea: { top: 0, bottom: 0 },
     bezel: 8,
     showFrame: false,
+    keyboardHeight: 0,
   },
 ];
 

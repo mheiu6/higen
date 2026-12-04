@@ -1,4 +1,5 @@
 import http from 'node:http';
+import os from 'node:os';
 import { crc32 } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
@@ -84,19 +85,24 @@ class Device {
     this.initialFrameTimer = null;
     this.lastMetrics = null;
     this.stats = { cpuPct: 0, ramMb: 0 };
+    this.keyboardOpen = false;
+    this.keyboardHeight = 0;
+    this.compatIdentity = false;
+    this.cfStreak = 0;
+    this.lastKeyboard = null;
+    this.monitorTimer = null;
+    this.browser = null;
   }
 
   async open(url) {
     const b = await getBrowser();
+    this.browser = b;
     const mobile = !!this.spec.isMobile;
     this.context = await b.newContext({
       viewport: { width: this.spec.width, height: this.spec.height },
       deviceScaleFactor: 1,
       isMobile: mobile,
       hasTouch: mobile,
-      userAgent: mobile
-        ? 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
-        : undefined,
       ignoreHTTPSErrors: true,
     });
     this.page = await this.context.newPage();
@@ -130,11 +136,174 @@ class Device {
       if (f === this.page.mainFrame()) this.url = f.url();
     });
     this.cdp = await this.context.newCDPSession(this.page);
+    await this.alignIdentity(b);
     await this.cdp.send('Performance.enable').catch(() => {});
     await this.sampleMetrics();
     this.cdp.on('Page.screencastFrame', (ev) => this.onCastFrame(ev));
+    this.startMonitor();
     if (url) await this.navigate(url);
     return this.info();
+  }
+
+  // One periodic in-page probe that replaces event-driven hooks (no bindings or
+  // init scripts visible to the page, including inside cross-origin frames such
+  // as Cloudflare's Turnstile iframe). It reports the focused editable element
+  // for the virtual keyboard and detects a stuck Cloudflare challenge.
+  startMonitor() {
+    if (this.monitorTimer) return;
+    this.monitorTimer = setInterval(() => this.probe(), 400);
+  }
+
+  stopMonitor() {
+    clearInterval(this.monitorTimer);
+    this.monitorTimer = null;
+  }
+
+  async probe() {
+    if (!this.page || this.clients.size === 0) return;
+    let state = null;
+    try {
+      state = await this.page.evaluate(() => {
+        const NON_TEXT = new Set([
+          'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'image', 'hidden',
+        ]);
+        const el = document.activeElement;
+        let kb = null;
+        if (el && el.nodeType === 1) {
+          const tag = el.tagName;
+          const editable =
+            tag === 'TEXTAREA'
+              ? !el.disabled && !el.readOnly
+              : tag === 'INPUT'
+                ? !el.disabled && !el.readOnly && !NON_TEXT.has((el.type || 'text').toLowerCase())
+                : el.isContentEditable === true;
+          if (editable) {
+            kb = {
+              open: true,
+              inputType: tag === 'INPUT' ? (el.type || 'text').toLowerCase() : 'text',
+              enterKeyHint: el.enterKeyHint || (el.form ? 'go' : 'enter'),
+            };
+          }
+        }
+        const cf =
+          /just a moment|attention required|verify you are human/i.test(document.title || '') ||
+          !!document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+        return { kb, cf };
+      });
+    } catch {
+      return;
+    }
+    if (!state) return;
+    if (JSON.stringify(state.kb) !== JSON.stringify(this.lastKeyboard)) {
+      this.lastKeyboard = state.kb;
+      if (state.kb) {
+        this.broadcast({ type: 'keyboard', ...state.kb });
+      } else {
+        this.broadcast({ type: 'keyboard', open: false });
+      }
+    }
+    this.cfStreak = state.cf ? this.cfStreak + 1 : 0;
+    if (this.cfStreak >= 25 && this.spec.isMobile && !this.compatIdentity) {
+      this.cfStreak = 0;
+      await this.enableCompatIdentity();
+    }
+  }
+
+  // A phone profile on a desktop Chromium produces a TLS fingerprint (Windows
+  // Chrome) that contradicts the claimed Android identity, so Cloudflare's
+  // challenge never issues a token and loops after every tick. The viewport,
+  // touch and media queries stay mobile — only the reported identity changes,
+  // and only for this device, after the challenge has proven stuck.
+  async enableCompatIdentity() {
+    if (!this.browser || this.compatIdentity) return;
+    this.compatIdentity = true;
+    this.broadcast({
+      type: 'warning',
+      message: 'Cloudflare keeps challenging this mobile profile; retrying with a desktop identity (viewport stays mobile).',
+    });
+    try {
+      await this.alignIdentity(this.browser);
+      await this.page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await this.page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+    } catch {}
+  }
+
+  // Sites like Cloudflare score a browser by cross-checking its User-Agent header
+  // against the Sec-CH-UA client-hint headers and navigator.userAgentData. A
+  // headless Chromium sends "HeadlessChrome/..." in the UA while its hints still
+  // say "Chromium/<real>", and a hand-written mobile UA (e.g. an old Chrome/120)
+  // contradicts both. That contradiction is an automatic bot score and the
+  // verification challenge loops forever. So we do not invent an identity: we
+  // rebuild the UA + metadata from the version the binary itself reports, so every
+  // surface (UA header, hint headers, JS API) tells the same story.
+  async alignIdentity(b) {
+    if (!this.cdp) return;
+    // compatIdentity: a stuck-Cloudflare fallback that reports the desktop
+    // identity (see enableCompatIdentity) even on mobile panels.
+    const mobile = !!this.spec.isMobile && !this.compatIdentity;
+    const full = String(b.version() || '').trim() || '0.0.0.0';
+    const major = full.split('.')[0];
+    const host = os.platform();
+    const desktop =
+      host === 'darwin'
+        ? {
+            ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+            platform: 'macOS',
+            platformVersion: '10.15.7',
+            architecture: os.arch() === 'arm64' ? 'arm' : 'x86',
+            bitness: '64',
+            cdpPlatform: 'Macintosh',
+          }
+        : host === 'linux'
+          ? {
+              ua: 'Mozilla/5.0 (X11; Linux x86_64)',
+              platform: 'Linux',
+              platformVersion: '',
+              architecture: os.arch() === 'arm64' ? 'arm' : 'x86',
+              bitness: '64',
+              cdpPlatform: 'Linux x86_64',
+            }
+          : {
+              ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+              platform: 'Windows',
+              platformVersion: '15.0.0',
+              architecture: 'x86',
+              bitness: '64',
+              cdpPlatform: 'Win32',
+            };
+    const brands = [
+      { brand: 'Chromium', version: major },
+      { brand: 'Not/A)Brand', version: '8' },
+    ];
+    const fullVersionList = [
+      { brand: 'Chromium', version: full },
+      { brand: 'Not/A)Brand', version: '8.0.0.0' },
+    ];
+    const chrome = `AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${full}`;
+    const userAgent = mobile
+      ? `Mozilla/5.0 (Linux; Android 13; Pixel 7) ${chrome} Mobile Safari/537.36`
+      : `${desktop.ua} ${chrome} Safari/537.36`;
+    try {
+      await this.cdp.send('Network.setUserAgentOverride', {
+        userAgent,
+        acceptLanguage: 'en-US,en;q=0.9',
+        platform: mobile ? 'Linux armv8l' : desktop.cdpPlatform,
+        userAgentMetadata: {
+          brands,
+          fullVersion: full,
+          fullVersionList,
+          mobile,
+          model: mobile ? 'Pixel 7' : '',
+          platform: mobile ? 'Android' : desktop.platform,
+          platformVersion: mobile ? '13.0.0' : desktop.platformVersion,
+          architecture: mobile ? '' : desktop.architecture,
+          bitness: mobile ? '' : desktop.bitness,
+          wow64: false,
+        },
+      });
+    } catch (err) {
+      console.warn('[higen] identity alignment skipped for', this.deviceId, err?.message || err);
+    }
   }
 
   isActive() {
@@ -151,12 +320,41 @@ class Device {
 
   castDimensions() {
     const w = Math.max(1, Number(this.spec.width) || 1280);
-    const h = Math.max(1, Number(this.spec.height) || 800);
+    const fullH = Math.max(1, Number(this.spec.height) || 800);
+    const h = this.keyboardOpen ? Math.max(200, fullH - this.keyboardHeight) : fullH;
     if (w <= FRAME_MAX_WIDTH) return { maxWidth: w, maxHeight: h };
     return {
       maxWidth: FRAME_MAX_WIDTH,
       maxHeight: Math.max(1, Math.round((h * FRAME_MAX_WIDTH) / w)),
     };
+  }
+
+  async setKeyboard(open, height = 0) {
+    if (!this.page) return;
+    const nextOpen = !!open;
+    const nextHeight = nextOpen ? Math.max(0, Number(height) || 0) : 0;
+    if (this.keyboardOpen === nextOpen && this.keyboardHeight === nextHeight) return;
+    this.keyboardOpen = nextOpen;
+    this.keyboardHeight = nextHeight;
+    const targetH = nextOpen ? Math.max(200, this.spec.height - nextHeight) : this.spec.height;
+    try {
+      await this.page.setViewportSize({ width: this.spec.width, height: targetH });
+      if (nextOpen) {
+        await this.page.evaluate(() => {
+          const el = document.activeElement;
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          }
+        }).catch(() => {});
+      }
+      if (!this.fallback && this.hasVisibleClients()) {
+        const mode = this.castMode || (this.isActive() ? 'active' : 'idle');
+        this.castMode = null;
+        await this.cdp?.send('Page.stopScreencast').catch(() => {});
+        await this.startCast(mode);
+        await this.captureOnce(mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED);
+      }
+    } catch {}
   }
 
   async onCastFrame(ev) {
@@ -382,6 +580,7 @@ class Device {
   async navigate(url) {
     if (!this.page) return;
     this.url = url;
+    this.cfStreak = 0;
     await this.endStreaming();
     this.broadcast({ type: 'meta', url, loading: true, paused: false });
     try {
@@ -440,6 +639,9 @@ class Device {
         case 'key':
           await p.keyboard.press(ev.key);
           break;
+        case 'type':
+          if (ev.text) await p.keyboard.insertText(String(ev.text));
+          break;
         case 'back':
           await this.navigateHistory(-1);
           break;
@@ -493,6 +695,7 @@ class Device {
   }
 
   async close() {
+    this.stopMonitor();
     await this.endStreaming();
     try {
       if (this.context) await this.context.close();
@@ -556,6 +759,10 @@ function handle(ws, dev, msg, isReady) {
   }
   if (raw === 'visibility') {
     dev.setClientVisibility(ws, msg.visible !== false).catch(() => {});
+    return;
+  }
+  if (raw === 'keyboard') {
+    dev.setKeyboard(!!msg.open, msg.height).catch(() => {});
     return;
   }
   if (raw === 'debug') {
