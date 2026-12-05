@@ -78,33 +78,40 @@ export default function App() {
   return (
     <div className="page-wrapper">
       <div className="grain-overlay" aria-hidden="true" />
+      <div className="hero-aura" aria-hidden="true" />
 
       <header className="site-header" id="site-header">
         <div className="container header-inner">
           <a href="#hero" className="brand-lockup" aria-label="Higen Home">
-            <img src="/logo.png" alt="Higen Logo" style={{ width: '28px', height: 'auto' }} />
+            <img src="/logo.png" alt="Higen Logo" className="brand-logo" />
             <span className="brand-wordmark">Higen</span>
           </a>
 
           <nav className="header-nav" aria-label="Primary">
             <button
               type="button"
-              className="icon-btn theme-toggle"
+              className="landing-theme-btn"
               aria-label="Toggle color theme"
-              title="Switch light or dark theme"
+              title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
               onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
             >
-              <svg width="19" height="19" viewBox="0 0 256 256" fill="none" aria-hidden="true">
-                <circle cx="128" cy="128" r="56" stroke="currentColor" strokeWidth="18" />
-                <line x1="128" y1="24" x2="128" y2="44" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="128" y1="212" x2="128" y2="232" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="24" y1="128" x2="44" y2="128" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="212" y1="128" x2="232" y2="128" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="54" y1="54" x2="68" y2="68" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="188" y1="188" x2="202" y2="202" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="54" y1="202" x2="68" y2="188" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-                <line x1="188" y1="68" x2="202" y2="54" stroke="currentColor" strokeWidth="18" strokeLinecap="round" />
-              </svg>
+              {theme === 'light' ? (
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
+                </svg>
+              ) : (
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4.5" />
+                  <line x1="12" y1="2.5" x2="12" y2="4.5" />
+                  <line x1="12" y1="19.5" x2="12" y2="21.5" />
+                  <line x1="2.5" y1="12" x2="4.5" y2="12" />
+                  <line x1="19.5" y1="12" x2="21.5" y2="12" />
+                  <line x1="5.28" y1="5.28" x2="6.7" y2="6.7" />
+                  <line x1="17.3" y1="17.3" x2="18.72" y2="18.72" />
+                  <line x1="5.28" y1="18.72" x2="6.7" y2="17.3" />
+                  <line x1="17.3" y1="6.7" x2="18.72" y2="5.28" />
+                </svg>
+              )}
             </button>
           </nav>
         </div>
@@ -116,22 +123,119 @@ export default function App() {
 
           <div className="container hero-grid">
             <div className="hero-copy">
-              <h1 className="hero-title">Preview any site. Any screen.</h1>
+              <div className="hero-eyebrow">
+                <span className="hero-eyebrow-dot" aria-hidden="true" />
+                Multi-Device Remote Previewer
+              </div>
+              <h1 className="hero-title">
+                Preview any site.
+                <br />
+                <span className="hero-title-accent">Any screen.</span>
+              </h1>
               <p className="hero-sub">
                 Higen lets developers preview websites across iPhones, MacBooks,
-                and Windows devices at once, so you can catch responsive bugs
-                before your users do.
+                and Windows devices at once — powered by real Chromium viewports
+                so you catch responsive bugs before users do.
               </p>
 
               <div className="hero-actions">
                 <button type="button" className="btn btn-primary magnetic-btn" onClick={() => setView('app')}>
-                  Get Started
+                  <span>Get Started</span>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                    <polyline points="12 5 19 12 12 19" />
+                  </svg>
                 </button>
+              </div>
+
+              <div className="hero-highlights" aria-label="Highlights">
+                <span>Real Chromium</span>
+                <i aria-hidden="true" />
+                <span>Synced Scroll &amp; Click</span>
+                <i aria-hidden="true" />
+                <span>AI Issue Check</span>
               </div>
             </div>
 
             <div className="hero-stage" ref={heroStageRef} id="hero-stage">
-              <div className="flask-tilt-wrap" ref={tiltWrapRef} id="flask-tilt-wrap"></div>
+              <div className="flask-tilt-wrap" ref={tiltWrapRef} id="flask-tilt-wrap">
+                <div className="hero-showcase" aria-hidden="true">
+                  <div className="mock-desktop">
+                    <div className="mock-desktop-bar">
+                      <div className="mock-dots">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                      <div className="mock-url-pill">localhost:3000</div>
+                      <span className="mock-badge">MacBook · 1440×900</span>
+                    </div>
+                    <div className="mock-desktop-body">
+                      <div className="mock-nav">
+                        <span className="mock-brand-pill" />
+                        <div className="mock-nav-links">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                      </div>
+                      <div className="mock-hero-block">
+                        <div className="mock-hero-lines">
+                          <span className="w-60 h-lg" />
+                          <span className="w-85" />
+                          <span className="w-45" />
+                        </div>
+                        <span className="mock-cta-pill" />
+                      </div>
+                      <div className="mock-cards">
+                        <div className="mock-mini-card">
+                          <span className="mock-card-icon" />
+                          <span className="w-70" />
+                          <span className="w-45 faint" />
+                        </div>
+                        <div className="mock-mini-card">
+                          <span className="mock-card-icon alt" />
+                          <span className="w-65" />
+                          <span className="w-45 faint" />
+                        </div>
+                        <div className="mock-mini-card">
+                          <span className="mock-card-icon" />
+                          <span className="w-75" />
+                          <span className="w-45 faint" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mock-phone">
+                    <div className="mock-phone-island" />
+                    <div className="mock-phone-meta">
+                      <span>iPhone 14</span>
+                      <span>390×844</span>
+                    </div>
+                    <div className="mock-phone-screen">
+                      <div className="mock-phone-hero">
+                        <span className="w-75 h-lg" />
+                        <span className="w-90" />
+                        <span className="mock-cta-pill sm" />
+                      </div>
+                      <div className="mock-phone-card">
+                        <span className="mock-card-icon sm" />
+                        <span className="w-70" />
+                      </div>
+                      <div className="mock-phone-card">
+                        <span className="mock-card-icon sm alt" />
+                        <span className="w-60" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mock-float-chip">
+                    <span className="mock-float-dot" />
+                    <span>Synced · 0 issues</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>

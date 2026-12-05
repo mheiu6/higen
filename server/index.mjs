@@ -4,6 +4,7 @@ import { crc32 } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
 import { runChecks } from './checks.mjs';
+import { runAiAssist } from './ai.mjs';
 
 const PORT = Number(process.env.HIGEN_PORT || 8787);
 const MAX_DEVICES = 6;
@@ -1006,6 +1007,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/normalize') {
       const body = await readBody(req);
       return json(res, 200, { url: normalizeUrl(body.url) });
+    }
+    if (url.pathname === '/api/ai' && req.method === 'POST') {
+      const body = await readBody(req);
+      const out = await runAiAssist(body);
+      return json(res, 200, { ok: true, ...out });
     }
     if (url.pathname === '/api/device/open' && req.method === 'POST') {
       const body = await readBody(req);

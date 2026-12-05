@@ -561,7 +561,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         }
       };
       ws.onclose = () => patchState(device.id, { streaming: false });
-      ws.onerror = () => patchState(device.id, { error: 'Backend unreachable. Is `npm run dev` running?' });
+      ws.onerror = () => patchState(device.id, { error: 'Backend unreachable. Is `npm run dev` running?', loading: false });
     },
     [paintFrameFallback, patchState, showToast],
   );
@@ -782,64 +782,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     setCheckLoading(false);
   }, []);
 
-  // Take a screenshot of every open device and save them side by side as one PNG
-  const saveAllShots = useCallback(async () => {
-    showToast('Capturing all devices…');
-    const loaded = await Promise.all(
-      devicesRef.current.map(async (device) => {
-        try {
-          const res = await fetch(
-            `/api/device?sessionId=${sessionId.current}&deviceId=${device.id}&action=screenshot`,
-          );
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error ?? 'Capture failed');
-          const img = new Image();
-          img.src = `data:image/png;base64,${data.data}`;
-          await img.decode();
-          return { name: device.name, img };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const shots = loaded.filter((s): s is { name: string; img: HTMLImageElement } => s !== null);
-    if (shots.length === 0) {
-      showToast('Nothing to capture. Load a page first.');
-      return;
-    }
-    const pad = 24;
-    const labelH = 36;
-    const width = shots.reduce((sum, s) => sum + s.img.width + pad, pad);
-    const height = Math.max(...shots.map((s) => s.img.height)) + labelH + pad * 2;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      showToast('Canvas is not supported in this browser.');
-      return;
-    }
-    ctx.fillStyle = '#1a1d1b';
-    ctx.fillRect(0, 0, width, height);
-    ctx.font = '600 20px system-ui, sans-serif';
-    ctx.fillStyle = '#e8ece8';
-    let x = pad;
-    for (const s of shots) {
-      ctx.fillText(`${s.name}  ${s.img.width}×${s.img.height}`, x, pad + 22);
-      ctx.drawImage(s.img, x, pad + labelH);
-      x += s.img.width + pad;
-    }
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `higen-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-      showToast('Saved screenshot of all devices.');
-    }, 'image/png');
-  }, [showToast]);
-
   const navAction = (action: 'back' | 'forward' | 'reload') => {
     sendToAll({ kind: action });
     setStates((prev) => {
@@ -853,160 +795,177 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     <div className="app-shell">
       {!toolbarHidden ? (
         <div className="toolbar">
-          <button type="button" className="btn-back" onClick={onBack}>
-            &lt; Back
-          </button>
-          <div className="nav-group">
-            <button type="button" onClick={() => navAction('back')} title="Back">
-              &lt;
+          <div className="toolbar-row toolbar-primary">
+            <button type="button" className="btn-back" onClick={onBack}>
+              <span aria-hidden="true">←</span> Back
             </button>
-            <button type="button" onClick={() => navAction('forward')} title="Forward">
-              &gt;
-            </button>
-            <button type="button" onClick={() => navAction('reload')} title="Reload all">
-              Reload
-            </button>
+            <div className="nav-group">
+              <button type="button" className="nav-icon" onClick={() => navAction('back')} title="Back" aria-label="Back">
+                ‹
+              </button>
+              <button type="button" className="nav-icon" onClick={() => navAction('forward')} title="Forward" aria-label="Forward">
+                ›
+              </button>
+              <button type="button" className="nav-reload" onClick={() => navAction('reload')} title="Reload all">
+                ↻ Reload
+              </button>
+            </div>
+            <div className="url-bar">
+              <input
+                className="url-input"
+                type="text"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="http://localhost:3000"
+                onKeyDown={(e) => e.key === 'Enter' && loadAll()}
+                list="url-suggestions"
+                aria-label="Target URL"
+              />
+              <datalist id="url-suggestions">
+                {['http://localhost:3000', 'http://localhost:5173', 'http://localhost:8080']
+                  .filter((u) => !urlHistory.includes(u))
+                  .concat(urlHistory)
+                  .map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+              </datalist>
+              <button type="button" className="btn-load" onClick={() => loadAll()}>
+                Load All
+              </button>
+            </div>
           </div>
-          <input
-            className="url-input"
-            type="text"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="http://localhost:3000"
-            onKeyDown={(e) => e.key === 'Enter' && loadAll()}
-            list="url-suggestions"
-          />
-          <datalist id="url-suggestions">
-            {['http://localhost:3000', 'http://localhost:5173', 'http://localhost:8080']
-              .filter((u) => !urlHistory.includes(u))
-              .concat(urlHistory)
-              .map((u) => (
-                <option key={u} value={u} />
-              ))}
-          </datalist>
-          <button type="button" className="btn-load" onClick={() => loadAll()}>
-            Load All
-          </button>
-          <button type="button" className="btn-load" onClick={() => runCheck()} title="Scan all devices for responsive issues">
-            Check issues
-          </button>
-          <button type="button" className="btn-load" onClick={() => saveAllShots()} title="Save one PNG with every device">
-            Capture all
-          </button>
 
-          <div className="device-menu-wrap" ref={deviceMenuRef}>
-            <button
-              type="button"
-              className={`icon-btn toggle${devicesOpen ? ' on' : ''}`}
-              onClick={() => setDevicesOpen((v) => !v)}
-              title="Select devices"
-            >
-              Devices ({devices.length}/{limit})
-            </button>
-            {devicesOpen && (
-              <div className="device-popover">
-                {DEVICE_GROUPS.map((group) => (
-                  <div key={group.label} className="device-group">
-                    <span className="device-group-label">{group.label}</span>
-                    <div className="device-group-items">
-                      {DEVICE_PRESETS.filter((d) => group.family.includes(d.family)).map((device) => {
-                        const isActive = devices.some((d) => d.id === device.id);
-                        return (
-                          <button
-                            key={device.id}
-                            type="button"
-                            className={`device-btn${isActive ? ' active' : ''}`}
-                            onClick={() => toggleDevice(device)}
-                          >
-                            {device.name}
-                          </button>
-                        );
-                      })}
-                    </div>
+          <div className="toolbar-row toolbar-secondary">
+            <div className="toolbar-group">
+              <button
+                type="button"
+                className={`toolbar-btn${checkOpen ? ' on' : ''}`}
+                onClick={() => runCheck()}
+                title="Scan all devices for responsive issues and ask AI"
+              >
+                ✦ Check issues
+              </button>
+
+              <div className="device-menu-wrap" ref={deviceMenuRef}>
+                <button
+                  type="button"
+                  className={`icon-btn toggle${devicesOpen ? ' on' : ''}`}
+                  onClick={() => setDevicesOpen((v) => !v)}
+                  title="Select devices"
+                >
+                  Devices ({devices.length}/{limit})
+                </button>
+                {devicesOpen && (
+                  <div className="device-popover">
+                    {DEVICE_GROUPS.map((group) => (
+                      <div key={group.label} className="device-group">
+                        <span className="device-group-label">{group.label}</span>
+                        <div className="device-group-items">
+                          {DEVICE_PRESETS.filter((d) => group.family.includes(d.family)).map((device) => {
+                            const isActive = devices.some((d) => d.id === device.id);
+                            return (
+                              <button
+                                key={device.id}
+                                type="button"
+                                className={`device-btn${isActive ? ' active' : ''}`}
+                                onClick={() => toggleDevice(device)}
+                              >
+                                {device.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
                   </div>
+                )}
+              </div>
+            </div>
+
+            <div className="toolbar-group">
+              <div className="segmented" title="Sync mode">
+                {(['off', 'scroll', 'click-scroll'] as SyncMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={syncMode === mode ? 'active' : ''}
+                    onClick={() => setSyncMode(mode)}
+                  >
+                    {mode === 'off' ? 'Off' : mode === 'scroll' ? 'Scroll' : 'Click+Scroll'}
+                  </button>
                 ))}
               </div>
-            )}
-          </div>
+              <div className="segmented zoom-group" title="Workspace zoom">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
+                  title="Zoom out"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  className={zoom === 1 ? 'active' : ''}
+                  onClick={() => setZoom(1)}
+                  title="Reset zoom (100%)"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
+                  title="Zoom in"
+                >
+                  +
+                </button>
+                <button type="button" onClick={fitZoom} title="Fit all devices to the screen">
+                  Fit
+                </button>
+              </div>
+              <div className="segmented" title="Workspace layout">
+                {(['wrap', 'row', 'grid'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={layout === mode ? 'active' : ''}
+                    onClick={() => setLayout(mode)}
+                  >
+                    {mode === 'wrap' ? 'Wrap' : mode === 'row' ? 'Row' : 'Grid'}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-          <div className="segmented">
-            {(['off', 'scroll', 'click-scroll'] as SyncMode[]).map((mode) => (
+            <div className="toolbar-group toolbar-utils">
               <button
-                key={mode}
                 type="button"
-                className={syncMode === mode ? 'active' : ''}
-                onClick={() => setSyncMode(mode)}
+                className={`icon-btn toggle${showBezel ? ' on' : ''}`}
+                onClick={() => setShowBezel((v) => !v)}
+                title={showBezel ? 'Hide device frames' : 'Show device frames'}
               >
-                {mode === 'off' ? 'Off' : mode === 'scroll' ? 'Scroll' : 'Click+Scroll'}
+                {showBezel ? 'Bezel On' : 'Bezel Off'}
               </button>
-            ))}
-          </div>
-          <div className="segmented zoom-group" title="Workspace zoom">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
-              title="Zoom out"
-            >
-              -
-            </button>
-            <button
-              type="button"
-              className={zoom === 1 ? 'active' : ''}
-              onClick={() => setZoom(1)}
-              title="Reset zoom (100%)"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
-              title="Zoom in"
-            >
-              +
-            </button>
-            <button type="button" onClick={fitZoom} title="Fit all devices to the screen">
-              Fit
-            </button>
-          </div>
-          <div className="segmented" title="Workspace layout">
-            {(['wrap', 'row', 'grid'] as const).map((mode) => (
               <button
-                key={mode}
                 type="button"
-                className={layout === mode ? 'active' : ''}
-                onClick={() => setLayout(mode)}
+                className="icon-btn toggle theme-switch"
+                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                title="Toggle theme"
               >
-                {mode === 'wrap' ? 'Wrap' : mode === 'row' ? 'Row' : 'Grid'}
+                {theme === 'dark' ? '☀ Light' : '☾ Dark'}
               </button>
-            ))}
+              <button
+                type="button"
+                className="icon-btn toggle"
+                onClick={() => {
+                  setDevicesOpen(false);
+                  setToolbarHidden(true);
+                }}
+                title="Hide toolbar (H)"
+              >
+                Hide
+              </button>
+            </div>
           </div>
-          <button
-            type="button"
-            className={`icon-btn toggle${showBezel ? ' on' : ''}`}
-            onClick={() => setShowBezel((v) => !v)}
-            title={showBezel ? 'Hide device frames' : 'Show device frames'}
-          >
-            {showBezel ? 'Bezel On' : 'Bezel Off'}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            title="Toggle theme"
-          >
-            {theme === 'dark' ? 'Light' : 'Dark'}
-          </button>
-          <button
-            type="button"
-            className="icon-btn toggle"
-            onClick={() => {
-              setDevicesOpen(false);
-              setToolbarHidden(true);
-            }}
-            title="Hide toolbar (H)"
-          >
-            Hide
-          </button>
         </div>
       ) : (
         <div className="toolbar-pill">
@@ -1014,7 +973,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             Show Bar (H)
           </button>
           <button type="button" onClick={() => navAction('reload')} title="Reload all">
-            Reload
+            ↻ Reload
           </button>
         </div>
       )}
@@ -1027,6 +986,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           const fpsVal = fps[device.id];
           const kbOpen = state.keyboardOpen && device.keyboardHeight > 0;
           const viewportH = kbOpen ? Math.max(200, eff.height - device.keyboardHeight) : eff.height;
+          const hasBezelShell = showBezel && eff.showFrame && eff.notch !== 'none' && eff.family !== 'laptop';
+          const headerMaxWidth = hasBezelShell ? eff.width + eff.bezel * 2 : eff.width;
           return (
             <div
               key={device.id}
@@ -1035,15 +996,21 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               data-device-id={device.id}
               style={{ zoom }}
             >
-              <div className="device-label" style={{ maxWidth: `${eff.width}px` }}>
-                <span>
-                  {device.name}{' '}
-                  <span className="dimensions">
-                    {eff.width}x{eff.height}
-                    {state.rotated ? ' ⟲' : ''}
-                  </span>
-                  {state.title ? <span className="dimensions"> | {state.title}</span> : null}
-                </span>
+              <div className="device-label" style={{ maxWidth: `${headerMaxWidth}px` }}>
+                <div className="device-meta">
+                  <div className="device-meta-main">
+                    <span className="device-name">{device.name}</span>
+                    <span className="device-size-badge">
+                      {eff.width} × {eff.height}
+                      {state.rotated ? ' ⟲' : ''}
+                    </span>
+                  </div>
+                  {state.title ? (
+                    <span className="device-page-title" title={state.title}>
+                      {state.title}
+                    </span>
+                  ) : null}
+                </div>
                 <div className="device-actions">
                   <button
                     type="button"
@@ -1113,8 +1080,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       {kbOpen ? 'KB On' : 'KB Off'}
                     </button>
                   )}
-                  <button type="button" className="remove-device" onClick={() => removeDevice(device.id)} title="Remove">
-                    X
+                  <button type="button" className="remove-device" onClick={() => removeDevice(device.id)} title="Remove device">
+                    ×
                   </button>
                 </div>
               </div>
@@ -1157,25 +1124,68 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     {m ? ` · ${m.mode} · ${m.cpuPct}% CPU · ${m.ramMb} MB` : ''}
                   </div>
                 )}
-                {state.paused && (
-                  <div className="overlay">
-                    <span>Paused (offscreen)</span>
-                  </div>
-                )}
-                {state.loading && !state.paused && (
-                  <div className="overlay">
-                    <div className="spinner" />
-                    <span>Loading...</span>
-                  </div>
-                )}
-                {state.error && (
+                {state.error ? (
                   <div className="overlay error">
-                    <span>{state.error}</span>
-                    <button type="button" onClick={() => activeUrl && connect(device, activeUrl)}>
-                      Retry
-                    </button>
+                    <div className="overlay-card is-error">
+                      <div className="overlay-icon is-error" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="12" cy="12" r="9" />
+                          <line x1="12" y1="8" x2="12" y2="12" />
+                          <line x1="12" y1="16" x2="12.01" y2="16" />
+                        </svg>
+                      </div>
+                      <strong className="overlay-title">Unable to load page</strong>
+                      <p className="overlay-desc">{state.error}</p>
+                      {activeUrl && (
+                        <button type="button" className="overlay-retry-btn" onClick={() => connect(device, activeUrl)}>
+                          ↻ Retry
+                        </button>
+                      )}
+                    </div>
                   </div>
-                )}
+                ) : state.paused ? (
+                  <div className="overlay paused">
+                    <div className="overlay-card">
+                      <div className="overlay-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="6" y="4" width="4" height="16" rx="1" />
+                          <rect x="14" y="4" width="4" height="16" rx="1" />
+                        </svg>
+                      </div>
+                      <strong className="overlay-title">Paused offscreen</strong>
+                      <p className="overlay-desc">Scroll into view to resume streaming</p>
+                    </div>
+                  </div>
+                ) : !activeUrl && !state.streaming ? (
+                  <div className="overlay idle">
+                    <div className="overlay-card">
+                      <div className="overlay-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="3" y="4" width="18" height="14" rx="2" />
+                          <line x1="8" y1="20" x2="16" y2="20" />
+                          <line x1="12" y1="18" x2="12" y2="20" />
+                        </svg>
+                      </div>
+                      <strong className="overlay-title">{device.name}</strong>
+                      <p className="overlay-desc">
+                        {eff.width} × {eff.height} · Enter a URL above and click Load All
+                      </p>
+                    </div>
+                  </div>
+                ) : state.loading ? (
+                  <div className="overlay loading">
+                    <div className="overlay-card">
+                      <div className="spinner" aria-hidden="true" />
+                      <strong className="overlay-title">Loading preview…</strong>
+                      <p className="overlay-desc" title={activeUrl || undefined}>
+                        {device.name} · {eff.width} × {eff.height}
+                      </p>
+                      <div className="overlay-progress" aria-hidden="true">
+                        <span />
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </DeviceChrome>
             </div>
           );
@@ -1186,6 +1196,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         <CheckPanel
           loading={checkLoading}
           results={checkResults}
+          targetUrl={activeUrl || urlInput}
           onRerun={() => runCheck()}
           onClose={() => setCheckOpen(false)}
         />
