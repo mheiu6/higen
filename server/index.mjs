@@ -1,0 +1,1144 @@
+import http from 'node:http';
+import os from 'node:os';
+import { crc32 } from 'node:zlib';
+import { WebSocketServer } from 'ws';
+import { chromium } from 'playwright';
+import { runChecks } from './checks.mjs';
+
+const PORT = Number(process.env.HIGEN_PORT || 8787);
+const MAX_DEVICES = 6;
+const QUALITY_ACTIVE = 58;
+const QUALITY_SETTLED = 78;
+const CAST_FPS_ACTIVE = 25;
+const CAST_FPS_IDLE = 2;
+const ACTIVE_FRAME_MS = Math.round(1000 / CAST_FPS_ACTIVE);
+const IDLE_FRAME_MS = Math.round(1000 / CAST_FPS_IDLE);
+const IDLE_EVERY_NTH_FRAME = 15;
+const ACTIVE_WINDOW_MS = 1800;
+const REPAINT_MS_IDLE = 250;
+// A genuinely blank (uniform-color) frame compresses to a size proportional to
+// its pixel count, so the "is this frame blank?" heuristic must scale with the
+// frame area. A fixed threshold drops real frames of sparse pages rendered in
+// a reduced keyboard viewport (e.g. an empty search page) and freezes the UI.
+const blankThreshold = (w, h) => Math.max(600, Math.round((w * h) / 150));
+const BLANK_STREAK_LIMIT = 6;
+const FRAME_MAX_WIDTH = 1280;
+
+let browser = null;
+let launching = null;
+let browserCdp = null;
+const devices = new Map();
+
+async function getBrowser() {
+  if (browser) return browser;
+  if (launching) return launching;
+  launching = chromium
+    .launch({
+      channel: 'chromium',
+      headless: true,
+      args: [
+        '--disable-blink-features=AutomationControlled',
+        '--disable-dev-shm-usage',
+        '--no-first-run',
+        '--no-sandbox',
+      ],
+    })
+    .then(async (b) => {
+      browser = b;
+      browserCdp = await b.newBrowserCDPSession().catch(() => null);
+      b.on('disconnected', () => {
+        browser = null;
+        browserCdp = null;
+      });
+      return b;
+    })
+    .finally(() => {
+      launching = null;
+    });
+  return launching;
+}
+
+const deviceKey = (sessionId, deviceId) => `${sessionId}:${deviceId}`;
+
+class Device {
+  constructor(sessionId, deviceId, spec) {
+    this.key = deviceKey(sessionId, deviceId);
+    this.sessionId = sessionId;
+    this.deviceId = deviceId;
+    this.spec = spec;
+    this.context = null;
+    this.page = null;
+    this.cdp = null;
+    this.clients = new Set();
+    this.clientVisibility = new Map();
+    this.clientDebug = new Map();
+    this.timer = null;
+    this.busy = false;
+    this.url = '';
+    this.lastInputAt = 0;
+    this.blankStreak = 0;
+    this.fallback = false;
+    this.castMode = null;
+    this.lastHash = 0;
+    this.framesSent = 0;
+    this.lastCastAt = 0;
+    this.lastEmitAt = 0;
+    this.lastEmitQuality = QUALITY_SETTLED;
+    this.pendingFrame = null;
+    this.flushTimer = null;
+    this.settleTimer = null;
+    this.initialFrameTimer = null;
+    this.lastMetrics = null;
+    this.stats = { cpuPct: 0, ramMb: 0 };
+    this.keyboardOpen = false;
+    this.keyboardHeight = 0;
+    this.compatIdentity = false;
+    this.cfStreak = 0;
+    this.lastKeyboard = null;
+    this.lastKbAt = 0;
+    this.lastKbSig = null;
+    this.kbDismissedSig = null;
+    this.monitorTimer = null;
+    this.browser = null;
+  }
+
+  async open(url) {
+    const b = await getBrowser();
+    this.browser = b;
+    const mobile = !!this.spec.isMobile;
+    this.context = await b.newContext({
+      viewport: { width: this.spec.width, height: this.spec.height },
+      deviceScaleFactor: 1,
+      isMobile: mobile,
+      hasTouch: mobile,
+      ignoreHTTPSErrors: true,
+    });
+    this.page = await this.context.newPage();
+    if (mobile && this.spec.safeTop) {
+      const top = Number(this.spec.safeTop) || 0;
+      const bottom = Number(this.spec.safeBottom) || 0;
+      await this.context.addInitScript(
+        ({ top, bottom }) => {
+          const apply = () => {
+            for (const side of ['top', 'right', 'bottom', 'left']) {
+              const value = side === 'top' ? `${top}px` : side === 'bottom' ? `${bottom}px` : '0px';
+              document.documentElement.style.setProperty(`--higen-safe-${side}`, value);
+            }
+            if (!document.getElementById('higen-safe-area')) {
+              const style = document.createElement('style');
+              style.id = 'higen-safe-area';
+              style.textContent = `:root{--higen-safe-top:${top}px;--higen-safe-bottom:${bottom}px}`;
+              (document.head || document.documentElement).appendChild(style);
+            }
+          };
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', apply, { once: true });
+          } else {
+            apply();
+          }
+        },
+        { top, bottom },
+      );
+    }
+    this.page.on('framenavigated', (f) => {
+      if (f === this.page.mainFrame()) {
+        const nextUrl = f.url();
+        this.url = nextUrl;
+        if (!this.navigatingProgrammatically && nextUrl && nextUrl !== 'about:blank') {
+          this.broadcast({ type: 'navigated', url: nextUrl });
+        }
+      }
+    });
+    this.cdp = await this.context.newCDPSession(this.page);
+    await this.alignIdentity(b);
+    await this.cdp.send('Performance.enable').catch(() => {});
+    await this.sampleMetrics();
+    this.cdp.on('Page.screencastFrame', (ev) => this.onCastFrame(ev));
+    this.startMonitor();
+    if (url) await this.navigate(url);
+    return this.info();
+  }
+
+  // One periodic in-page probe that replaces event-driven hooks (no bindings or
+  // init scripts visible to the page, including inside cross-origin frames such
+  // as Cloudflare's Turnstile iframe). It reports the focused editable element
+  // for the virtual keyboard and detects a stuck Cloudflare challenge.
+  startMonitor() {
+    if (this.monitorTimer) return;
+    this.monitorTimer = setInterval(() => this.probe(), 400);
+  }
+
+  stopMonitor() {
+    clearInterval(this.monitorTimer);
+    this.monitorTimer = null;
+  }
+
+  async probe() {
+    if (!this.page || this.clients.size === 0) return;
+    let state = null;
+    try {
+      state = await this.page.evaluate(() => {
+        const NON_TEXT = new Set([
+          'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'image', 'hidden',
+        ]);
+        const el = document.activeElement;
+        let kb = null;
+        if (el && el.nodeType === 1) {
+          const tag = el.tagName;
+          const editable =
+            tag === 'TEXTAREA'
+              ? !el.disabled && !el.readOnly
+              : tag === 'INPUT'
+                ? !el.disabled && !el.readOnly && !NON_TEXT.has((el.type || 'text').toLowerCase())
+                : el.isContentEditable === true;
+          if (editable) {
+            const inputType = tag === 'INPUT' ? (el.type || 'text').toLowerCase() : 'text';
+            kb = {
+              open: true,
+              inputType,
+              enterKeyHint: el.enterKeyHint || (el.form ? 'go' : 'enter'),
+              sig: `${tag}:${inputType}:${el.id || ''}:${el.name || ''}`,
+            };
+          }
+        }
+        const cf =
+          /just a moment|attention required|verify you are human/i.test(document.title || '') ||
+          !!document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+        return { kb, cf };
+      });
+    } catch {
+      return;
+    }
+    if (!state) return;
+    // The server is the single owner of keyboard state: it applies the viewport
+    // change itself and only informs the UI. A close is debounced so a transient
+    // blur during form submit does not resize the viewport back and forth, and
+    // an open is skipped while the user has manually dismissed the keyboard for
+    // that exact field.
+    const now = Date.now();
+    const kbChanged = JSON.stringify(state.kb) !== JSON.stringify(this.lastKeyboard);
+    if (kbChanged) {
+      if (!state.kb && now - (this.lastKbAt || 0) < 250) {
+        // transient blur; keep the keyboard open and re-check on the next tick
+      } else if (state.kb && state.kb.sig && state.kb.sig === this.kbDismissedSig) {
+        // user dismissed the keyboard for this field; stay closed until focus moves
+      } else {
+        this.lastKeyboard = state.kb;
+        if (state.kb) {
+          this.lastKbAt = now;
+          this.lastKbSig = state.kb.sig;
+          this.broadcast({ type: 'keyboard', source: 'probe', ...state.kb });
+          await this.setKeyboard(true);
+        } else {
+          this.lastKbSig = null;
+          this.broadcast({ type: 'keyboard', open: false, source: 'probe' });
+          await this.setKeyboard(false);
+        }
+      }
+    }
+    this.cfStreak = state.cf ? this.cfStreak + 1 : 0;
+    if (this.cfStreak >= 25 && this.spec.isMobile && !this.compatIdentity) {
+      this.cfStreak = 0;
+      await this.enableCompatIdentity();
+    }
+  }
+
+  // A phone profile on a desktop Chromium produces a TLS fingerprint (Windows
+  // Chrome) that contradicts the claimed Android identity, so Cloudflare's
+  // challenge never issues a token and loops after every tick. The viewport,
+  // touch and media queries stay mobile — only the reported identity changes,
+  // and only for this device, after the challenge has proven stuck.
+  async enableCompatIdentity() {
+    if (!this.browser || this.compatIdentity) return;
+    this.compatIdentity = true;
+    this.broadcast({
+      type: 'warning',
+      message: 'Cloudflare keeps challenging this mobile profile; retrying with a desktop identity (viewport stays mobile).',
+    });
+    try {
+      await this.alignIdentity(this.browser);
+      await this.page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await this.page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+    } catch {}
+  }
+
+  // Sites like Cloudflare score a browser by cross-checking its User-Agent header
+  // against the Sec-CH-UA client-hint headers and navigator.userAgentData. A
+  // headless Chromium sends "HeadlessChrome/..." in the UA while its hints still
+  // say "Chromium/<real>", and a hand-written mobile UA (e.g. an old Chrome/120)
+  // contradicts both. That contradiction is an automatic bot score and the
+  // verification challenge loops forever. So we do not invent an identity: we
+  // rebuild the UA + metadata from the version the binary itself reports, so every
+  // surface (UA header, hint headers, JS API) tells the same story.
+  async alignIdentity(b) {
+    if (!this.cdp) return;
+    // compatIdentity: a stuck-Cloudflare fallback that reports the desktop
+    // identity (see enableCompatIdentity) even on mobile panels.
+    const mobile = !!this.spec.isMobile && !this.compatIdentity;
+    const full = String(b.version() || '').trim() || '0.0.0.0';
+    const major = full.split('.')[0];
+    const host = os.platform();
+    const desktop =
+      host === 'darwin'
+        ? {
+            ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+            platform: 'macOS',
+            platformVersion: '10.15.7',
+            architecture: os.arch() === 'arm64' ? 'arm' : 'x86',
+            bitness: '64',
+            cdpPlatform: 'Macintosh',
+          }
+        : host === 'linux'
+          ? {
+              ua: 'Mozilla/5.0 (X11; Linux x86_64)',
+              platform: 'Linux',
+              platformVersion: '',
+              architecture: os.arch() === 'arm64' ? 'arm' : 'x86',
+              bitness: '64',
+              cdpPlatform: 'Linux x86_64',
+            }
+          : {
+              ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+              platform: 'Windows',
+              platformVersion: '15.0.0',
+              architecture: 'x86',
+              bitness: '64',
+              cdpPlatform: 'Win32',
+            };
+    const brands = [
+      { brand: 'Chromium', version: major },
+      { brand: 'Not/A)Brand', version: '8' },
+    ];
+    const fullVersionList = [
+      { brand: 'Chromium', version: full },
+      { brand: 'Not/A)Brand', version: '8.0.0.0' },
+    ];
+    const chrome = `AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${full}`;
+    const userAgent = mobile
+      ? `Mozilla/5.0 (Linux; Android 13; Pixel 7) ${chrome} Mobile Safari/537.36`
+      : `${desktop.ua} ${chrome} Safari/537.36`;
+    try {
+      await this.cdp.send('Network.setUserAgentOverride', {
+        userAgent,
+        acceptLanguage: 'en-US,en;q=0.9',
+        platform: mobile ? 'Linux armv8l' : desktop.cdpPlatform,
+        userAgentMetadata: {
+          brands,
+          fullVersion: full,
+          fullVersionList,
+          mobile,
+          model: mobile ? 'Pixel 7' : '',
+          platform: mobile ? 'Android' : desktop.platform,
+          platformVersion: mobile ? '13.0.0' : desktop.platformVersion,
+          architecture: mobile ? '' : desktop.architecture,
+          bitness: mobile ? '' : desktop.bitness,
+          wow64: false,
+        },
+      });
+    } catch (err) {
+      console.warn('[higen] identity alignment skipped for', this.deviceId, err?.message || err);
+    }
+  }
+
+  isActive() {
+    return Date.now() - this.lastInputAt < ACTIVE_WINDOW_MS;
+  }
+
+  hasVisibleClients() {
+    if (this.clients.size === 0) return false;
+    for (const ws of this.clients) {
+      if (this.clientVisibility.get(ws) !== false) return true;
+    }
+    return false;
+  }
+
+  viewportSize() {
+    const baseW = Math.max(1, Number(this.spec.width) || 1280);
+    const baseH = Math.max(1, Number(this.spec.height) || 800);
+    const w = this.rotated ? baseH : baseW;
+    const fullH = this.rotated ? baseW : baseH;
+    const h = this.keyboardOpen ? Math.max(200, fullH - this.keyboardHeight) : fullH;
+    return { w, h, fullH };
+  }
+
+  castDimensions() {
+    const { w, h } = this.viewportSize();
+    if (w <= FRAME_MAX_WIDTH) return { maxWidth: w, maxHeight: h };
+    return {
+      maxWidth: FRAME_MAX_WIDTH,
+      maxHeight: Math.max(1, Math.round((h * FRAME_MAX_WIDTH) / w)),
+    };
+  }
+
+  async setRotated(rotated) {
+    if (!this.page) return;
+    const next = !!rotated;
+    if (this.rotated === next) return;
+    this.rotated = next;
+    const { w, h } = this.viewportSize();
+    try {
+      await this.page.setViewportSize({ width: w, height: h });
+      if (!this.fallback && this.hasVisibleClients()) {
+        const mode = this.castMode || (this.isActive() ? 'active' : 'idle');
+        this.castMode = null;
+        await this.cdp?.send('Page.stopScreencast').catch(() => {});
+        await this.startCast(mode);
+        await this.captureOnce(mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED);
+      }
+    } catch {}
+  }
+
+  async setColorScheme(scheme) {
+    if (!this.page) return;
+    const next = scheme === 'dark' || scheme === 'light' ? scheme : null;
+    this.colorScheme = next;
+    try {
+      await this.page.emulateMedia({ colorScheme: next });
+    } catch {}
+  }
+
+  async setNetwork(profile) {
+    if (!this.cdp) return;
+    const next = profile === '3g' || profile === 'offline' ? profile : 'online';
+    this.networkProfile = next;
+    try {
+      await this.cdp.send('Network.enable').catch(() => {});
+      if (next === 'offline') {
+        await this.cdp.send('Network.emulateNetworkConditions', {
+          offline: true,
+          latency: 0,
+          downloadThroughput: 0,
+          uploadThroughput: 0,
+        });
+      } else if (next === '3g') {
+        await this.cdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: 150,
+          downloadThroughput: (750 * 1024) / 8,
+          uploadThroughput: (250 * 1024) / 8,
+        });
+      } else {
+        await this.cdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        });
+      }
+    } catch {}
+  }
+
+  async setKeyboard(open, height = 0) {
+    if (!this.page) return;
+    const nextOpen = !!open;
+    const nextHeight = nextOpen ? Math.max(0, Number(height) || this.spec.kbHeight || 0) : 0;
+    if (this.keyboardOpen === nextOpen && this.keyboardHeight === nextHeight) return;
+    this.keyboardOpen = nextOpen;
+    this.keyboardHeight = nextHeight;
+    const { w, h: targetH } = this.viewportSize();
+    try {
+      await this.page.setViewportSize({ width: w, height: targetH });
+      if (nextOpen) {
+        await this.page.evaluate(() => {
+          const el = document.activeElement;
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          }
+        }).catch(() => {});
+      }
+      if (!this.fallback && this.hasVisibleClients()) {
+        const mode = this.castMode || (this.isActive() ? 'active' : 'idle');
+        // Emit one full-size frame BEFORE tearing the cast down, so the UI never
+        // sits on a stale reduced-height frame during the transition.
+        await this.captureOnce(mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED);
+        this.castMode = null;
+        await this.cdp?.send('Page.stopScreencast').catch(() => {});
+        await this.startCast(mode);
+      }
+    } catch {}
+  }
+
+  async onCastFrame(ev) {
+    this.cdp?.send('Page.screencastFrameAck', { sessionId: ev.sessionId }).catch(() => {});
+    if (!this.hasVisibleClients() || this.fallback) return;
+    this.lastCastAt = Date.now();
+    const buf = Buffer.from(ev.data, 'base64');
+    const castDims = this.castDimensions();
+    if (buf.length < blankThreshold(castDims.maxWidth, castDims.maxHeight)) {
+      this.blankStreak++;
+      if (this.blankStreak >= BLANK_STREAK_LIMIT) this.enableFallback();
+      return;
+    }
+    this.blankStreak = 0;
+
+    const minInterval = this.isActive() ? ACTIVE_FRAME_MS : IDLE_FRAME_MS;
+    const elapsed = Date.now() - this.lastEmitAt;
+    if (elapsed < minInterval) {
+      this.pendingFrame = buf;
+      if (!this.flushTimer) {
+        this.flushTimer = setTimeout(() => {
+          this.flushTimer = null;
+          const pending = this.pendingFrame;
+          this.pendingFrame = null;
+          if (pending && this.hasVisibleClients() && !this.fallback) {
+            this.emitFrame(pending, true);
+          }
+        }, minInterval - elapsed);
+      }
+      return;
+    }
+
+    clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    this.pendingFrame = null;
+    this.emitFrame(buf, true);
+  }
+
+  emitFrame(buf, dedupe = true) {
+    if (dedupe) {
+      const hash = frameHash(buf);
+      if (hash === this.lastHash) return;
+      this.lastHash = hash;
+    }
+    this.lastEmitAt = Date.now();
+    this.lastEmitQuality = this.castMode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED;
+    this.framesSent++;
+    for (const ws of this.clients) {
+      if (this.clientVisibility.get(ws) !== false) sendBinary(ws, buf);
+    }
+  }
+
+  enableFallback() {
+    if (this.fallback) return;
+    this.fallback = true;
+    console.warn('[higen] screencast blank for', this.deviceId, '- falling back to screenshot');
+    this.broadcast({
+      type: 'warning',
+      message: 'Screencast returned blank frames; using screenshot fallback.',
+    });
+    this.stopCast();
+    this.startCapture();
+  }
+
+  async startCast(mode = this.isActive() ? 'active' : 'idle') {
+    if (!this.cdp || this.fallback || !this.hasVisibleClients()) return;
+    if (this.castMode === mode || this.startingCast === mode) return;
+    this.startingCast = mode;
+    const quality = mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED;
+    const everyNthFrame = mode === 'active' ? 1 : IDLE_EVERY_NTH_FRAME;
+    const { maxWidth, maxHeight } = this.castDimensions();
+    try {
+      if (this.castMode !== null) {
+        await this.cdp.send('Page.stopScreencast').catch(() => {});
+      }
+      if (mode === 'active') {
+        await this.cdp.send('Page.bringToFront').catch(() => {});
+      }
+      await this.cdp.send('Page.startScreencast', {
+        format: 'jpeg',
+        quality,
+        maxWidth,
+        maxHeight,
+        everyNthFrame,
+      });
+      this.castMode = mode;
+    } catch (err) {
+      console.error('[higen] startScreencast error', this.deviceId, err?.message || err);
+      this.castMode = null;
+    } finally {
+      this.startingCast = null;
+    }
+  }
+
+  async stopCast() {
+    this.castMode = null;
+    if (!this.cdp) return;
+    try {
+      await this.cdp.send('Page.stopScreencast');
+    } catch {}
+  }
+
+  async captureOnce(quality = QUALITY_SETTLED) {
+    if (this.busy || !this.page || !this.hasVisibleClients()) return;
+    this.busy = true;
+    try {
+      const buf = await this.page.screenshot({
+        type: 'jpeg',
+        quality,
+        scale: this.spec.width > FRAME_MAX_WIDTH ? FRAME_MAX_WIDTH / this.spec.width : 'css',
+      });
+      const dims = this.castDimensions();
+      if (buf.length >= blankThreshold(dims.maxWidth, dims.maxHeight)) this.emitFrame(buf, true);
+    } catch {}
+    this.busy = false;
+  }
+
+  startCapture() {
+    if (this.timer) return;
+    this.timer = setInterval(() => this.capture(), REPAINT_MS_IDLE);
+    this.capture();
+  }
+
+  stopCapture() {
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  async capture() {
+    if (this.busy || !this.page || !this.hasVisibleClients()) return;
+    await this.captureOnce(this.isActive() ? QUALITY_ACTIVE : QUALITY_SETTLED);
+  }
+
+  async beginStreaming() {
+    clearTimeout(this.initialFrameTimer);
+    clearTimeout(this.settleTimer);
+    clearTimeout(this.flushTimer);
+    this.pendingFrame = null;
+    this.blankStreak = 0;
+    this.lastHash = 0;
+    this.lastCastAt = 0;
+    this.lastEmitAt = 0;
+    this.fallback = false;
+    if (!this.hasVisibleClients()) return;
+    await this.startCast(this.isActive() ? 'active' : 'idle');
+    if (this.castMode === null) {
+      this.startCapture();
+      return;
+    }
+    // Static pages do not repaint after load; capture a single initial frame if CDP has not emitted one yet.
+    this.initialFrameTimer = setTimeout(() => {
+      if (this.lastCastAt === 0 && !this.fallback && this.hasVisibleClients()) {
+        this.captureOnce(QUALITY_SETTLED);
+      }
+    }, 250);
+  }
+
+  async endStreaming() {
+    clearTimeout(this.initialFrameTimer);
+    clearTimeout(this.settleTimer);
+    clearTimeout(this.flushTimer);
+    this.initialFrameTimer = null;
+    this.settleTimer = null;
+    this.flushTimer = null;
+    this.pendingFrame = null;
+    await this.stopCast();
+    this.stopCapture();
+  }
+
+  scheduleSettle() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = setTimeout(async () => {
+      this.settleTimer = null;
+      if (!this.hasVisibleClients() || this.fallback || !this.page) return;
+      if (this.isActive()) {
+        this.scheduleSettle();
+        return;
+      }
+      await this.startCast('idle');
+      if (this.lastEmitQuality !== QUALITY_SETTLED) {
+        this.lastHash = 0;
+        await this.captureOnce(QUALITY_SETTLED);
+      }
+    }, ACTIVE_WINDOW_MS + 150);
+  }
+
+  async setClientVisibility(ws, visible) {
+    const wasVisible = this.hasVisibleClients();
+    this.clientVisibility.set(ws, visible);
+    const nowVisible = this.hasVisibleClients();
+    if (wasVisible && !nowVisible) {
+      await this.endStreaming();
+      this.broadcast({ type: 'meta', url: this.url, loading: false, paused: true });
+    } else if (!wasVisible && nowVisible && this.page) {
+      this.broadcast({ type: 'meta', url: this.url, loading: false, paused: false });
+      await this.beginStreaming();
+    }
+  }
+
+  async sampleMetrics() {
+    if (!this.cdp) return this.stats;
+    try {
+      const { metrics } = await this.cdp.send('Performance.getMetrics');
+      const map = Object.fromEntries(metrics.map((m) => [m.name, m.value]));
+      const now = Date.now();
+      const task = map.TaskDuration || 0;
+      const heapBytes = map.JSHeapUsedSize || 0;
+      let cpuPct = this.stats.cpuPct;
+      if (this.lastMetrics) {
+        const dtSec = (now - this.lastMetrics.ts) / 1000;
+        if (dtSec > 0.2) {
+          const dTask = Math.max(0, task - this.lastMetrics.task);
+          cpuPct = Math.min(100, Math.round((dTask / dtSec) * 1000) / 10);
+        }
+      }
+      this.lastMetrics = { ts: now, task };
+      this.stats = {
+        cpuPct,
+        ramMb: Math.round((heapBytes / 1048576) * 10) / 10,
+      };
+    } catch {}
+    return this.stats;
+  }
+
+  async navigate(url) {
+    if (!this.page) return;
+    this.url = url;
+    this.cfStreak = 0;
+    await this.endStreaming();
+    this.broadcast({ type: 'meta', url, loading: true, paused: false });
+    try {
+      await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await this.page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+    } catch (err) {
+      this.broadcast({ type: 'error', message: String(err.message || err).slice(0, 300) });
+    }
+    this.broadcast({ type: 'meta', url: this.page.url(), loading: false, paused: false });
+    await this.beginStreaming();
+  }
+
+  async input(ev) {
+    if (!this.page) return;
+    this.lastInputAt = Date.now();
+    if (!this.fallback && this.hasVisibleClients() && this.castMode !== 'active') {
+      this.startCast('active').catch(() => {});
+    }
+    this.scheduleSettle();
+    const p = this.page;
+    const { w: vw, h: vh } = this.viewportSize();
+    const px = typeof ev.rx === 'number' ? Math.max(0, Math.min(vw, Math.round(ev.rx * vw))) : ev.x;
+    const py = typeof ev.ry === 'number' ? Math.max(0, Math.min(vh, Math.round(ev.ry * vh))) : ev.y;
+    try {
+      switch (ev.kind) {
+        case 'mouse':
+          if (this.cdp) {
+            await this.cdp.send('Input.dispatchMouseEvent', {
+              type: 'mouseMoved',
+              x: px,
+              y: py,
+            });
+          } else {
+            await p.mouse.move(px, py);
+          }
+          break;
+        case 'down':
+          await p.mouse.move(px, py);
+          await p.mouse.down({ button: ev.button || 'left' });
+          break;
+        case 'up':
+          await p.mouse.move(px, py);
+          await p.mouse.up({ button: ev.button || 'left' });
+          break;
+        case 'wheel':
+          if (this.cdp) {
+            await this.cdp.send('Input.dispatchMouseEvent', {
+              type: 'mouseWheel',
+              x: px,
+              y: py,
+              deltaX: ev.dx || 0,
+              deltaY: ev.dy || 0,
+            });
+          } else {
+            await p.mouse.move(px, py);
+            await p.mouse.wheel(ev.dx || 0, ev.dy || 0);
+          }
+          break;
+        case 'key':
+          await p.keyboard.press(ev.key);
+          break;
+        case 'type':
+          if (ev.text) await p.keyboard.insertText(String(ev.text));
+          break;
+        case 'back':
+          await this.navigateHistory(-1);
+          break;
+        case 'forward':
+          await this.navigateHistory(1);
+          break;
+        case 'reload':
+          await this.reload();
+          break;
+      }
+    } catch (err) {
+      this.broadcast({ type: 'error', message: String(err.message || err).slice(0, 200) });
+    }
+  }
+
+  async navigateHistory(delta) {
+    if (!this.page) return;
+    await this.endStreaming();
+    this.broadcast({ type: 'meta', url: this.page.url(), loading: true });
+    await (delta < 0 ? this.page.goBack({ timeout: 20000 }) : this.page.goForward({ timeout: 20000 })).catch(() => {});
+    this.broadcast({ type: 'meta', url: this.page.url(), loading: false });
+    await this.beginStreaming();
+  }
+
+  async reload() {
+    if (!this.page) return;
+    const scrollPos = await this.page.evaluate(() => ({ x: window.scrollX, y: window.scrollY })).catch(() => null);
+    this.navigatingProgrammatically = true;
+    await this.endStreaming();
+    this.broadcast({ type: 'meta', url: this.page.url(), loading: true });
+    await this.page.reload({ waitUntil: 'load', timeout: 45000 }).catch(() => {});
+    if (scrollPos && (scrollPos.x > 0 || scrollPos.y > 0)) {
+      await this.page.evaluate((pos) => window.scrollTo(pos.x, pos.y), scrollPos).catch(() => {});
+    }
+    this.navigatingProgrammatically = false;
+    this.broadcast({ type: 'meta', url: this.page.url(), loading: false });
+    await this.beginStreaming();
+  }
+
+  // Responsive check: runs the rules from checks.mjs on the page that is already open
+  async check() {
+    if (!this.page) throw new Error('No page');
+    const opts = { mobile: !!this.spec.isMobile };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+        return await runChecks(this.page, opts);
+      } catch (err) {
+        const navigating = /navigation|context was destroyed/i.test(String(err.message));
+        if (!navigating || attempt === 2) throw err;
+        await this.page.waitForTimeout(800);
+      }
+    }
+  }
+
+  async screenshot() {
+    if (!this.page) throw new Error('No page');
+    const buf = await this.page.screenshot({ type: 'png' });
+    return buf.toString('base64');
+  }
+
+  broadcast(msg) {
+    const data = JSON.stringify(msg);
+    for (const ws of this.clients) {
+      try {
+        ws.send(data);
+      } catch {}
+    }
+  }
+
+  info() {
+    return { deviceId: this.deviceId, width: this.spec.width, height: this.spec.height, url: this.url };
+  }
+
+  async close() {
+    this.stopMonitor();
+    await this.endStreaming();
+    try {
+      if (this.context) await this.context.close();
+    } catch {}
+    this.clients.clear();
+    this.clientVisibility.clear();
+    this.clientDebug.clear();
+    this.context = null;
+    this.page = null;
+    this.cdp = null;
+  }
+}
+
+function frameHash(buf) {
+  return crc32(buf);
+}
+
+function sendBinary(ws, buf) {
+  try {
+    if (ws.readyState === 1) ws.send(buf);
+  } catch {}
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > 1e6) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function json(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(obj));
+}
+
+function handle(ws, dev, msg, isReady) {
+  if (isReady) {
+    ws.send(JSON.stringify(msg));
+    return;
+  }
+  if (!msg || typeof msg !== 'object') return;
+  const raw = typeof msg.type === 'string' ? msg.type : msg.kind;
+  if (raw === 'open' && msg.url) {
+    dev.navigate(normalizeUrl(msg.url)).catch((e) => {
+      try {
+        ws.send(JSON.stringify({ type: 'error', message: String(e.message || e) }));
+      } catch {}
+    });
+    return;
+  }
+  if (raw === 'visibility') {
+    dev.setClientVisibility(ws, msg.visible !== false).catch(() => {});
+    return;
+  }
+  if (raw === 'keyboard') {
+    // User-initiated only (the UI no longer echoes probe broadcasts). Turning the
+    // keyboard off pins it closed for the focused field; turning it on clears that.
+    if (msg.open === false) {
+      dev.kbDismissedSig = dev.lastKbSig;
+      dev.setKeyboard(false, 0).catch(() => {});
+    } else {
+      dev.kbDismissedSig = null;
+      dev.setKeyboard(true, msg.height).catch(() => {});
+    }
+    return;
+  }
+  if (raw === 'rotate') {
+    dev.setRotated(!!msg.rotated).catch(() => {});
+    return;
+  }
+  if (raw === 'colorScheme') {
+    dev.setColorScheme(msg.scheme).catch(() => {});
+    return;
+  }
+  if (raw === 'network') {
+    dev.setNetwork(msg.profile).catch(() => {});
+    return;
+  }
+  if (raw === 'debug') {
+    const enabled = !!msg.enabled;
+    dev.clientDebug.set(ws, enabled);
+    if (enabled) {
+      dev.sampleMetrics().then((stats) => {
+        try {
+          if (ws.readyState === 1) {
+            ws.send(
+              JSON.stringify({
+                type: 'stats',
+                ...stats,
+                mode: dev.fallback ? 'fallback' : dev.isActive() ? 'active' : 'idle',
+                paused: !dev.hasVisibleClients(),
+              }),
+            );
+          }
+        } catch {}
+      });
+    }
+    return;
+  }
+  if (msg.type === 'input' && msg.event) {
+    dev.input(msg.event).catch(() => {});
+    return;
+  }
+  if (['mouse', 'down', 'up', 'wheel', 'key', 'back', 'forward', 'reload'].includes(raw)) {
+    const event = msg.type === 'input' ? msg.event : msg;
+    dev.input(event).catch(() => {});
+  }
+}
+
+function isForbiddenTarget(u) {  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0') return false;
+  if (host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function normalizeUrl(raw) {
+  let trimmed = String(raw || '').trim();
+  if (!trimmed) throw new Error('URL is empty');
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) trimmed = `http://${trimmed}`;
+  const u = new URL(trimmed);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// URLs are allowed');
+  }
+  if (isForbiddenTarget(u)) throw new Error('Private network addresses are blocked');
+  return u.toString();
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, { 'access-control-allow-headers': 'content-type', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS' });
+    return res.end();
+  }
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  try {
+    if (url.pathname === '/api/health') {
+      return json(res, 200, { ok: true, devices: devices.size, maxDevices: MAX_DEVICES });
+    }
+    if (url.pathname === '/api/stats') {
+      const deviceStats = [];
+      for (const dev of devices.values()) {
+        const stats = await dev.sampleMetrics();
+        deviceStats.push({
+          deviceId: dev.deviceId,
+          ...stats,
+          framesSent: dev.framesSent,
+          mode: dev.fallback ? 'fallback' : dev.isActive() ? 'active' : 'idle',
+          paused: !dev.hasVisibleClients(),
+        });
+      }
+      let browserCpuSec = 0;
+      let browserProcesses = 0;
+      if (browserCdp) {
+        const info = await browserCdp.send('SystemInfo.getProcessInfo').catch(() => null);
+        if (info?.processInfo) {
+          browserProcesses = info.processInfo.length;
+          browserCpuSec = Math.round(info.processInfo.reduce((s, p) => s + (p.cpuTime || 0), 0) * 100) / 100;
+        }
+      }
+      const nodeRssMb = Math.round((process.memoryUsage().rss / 1048576) * 10) / 10;
+      return json(res, 200, { ok: true, nodeRssMb, browserProcesses, browserCpuSec, devices: deviceStats });
+    }
+    if (url.pathname === '/api/normalize') {
+      const body = await readBody(req);
+      return json(res, 200, { url: normalizeUrl(body.url) });
+    }
+    if (url.pathname === '/api/device/open' && req.method === 'POST') {
+      const body = await readBody(req);
+      const key = deviceKey(body.sessionId, body.deviceId);
+      const previous = devices.get(key);
+      if (previous) {
+        await previous.close();
+        devices.delete(key);
+      }
+      if (devices.size >= MAX_DEVICES) {
+        return json(res, 429, { error: `Device limit reached (${MAX_DEVICES}). Close one first.` });
+      }
+      const target = normalizeUrl(body.url);
+      const dev = new Device(body.sessionId, body.deviceId, body.spec);
+      devices.set(key, dev);
+      const info = await dev.open(target);
+      return json(res, 200, { ok: true, ...info });
+    }
+    if (url.pathname === '/api/device') {
+      const key = deviceKey(url.searchParams.get('sessionId'), url.searchParams.get('deviceId'));
+      const dev = devices.get(key);
+      if (req.method === 'DELETE') {
+        if (dev) await dev.close();
+        devices.delete(key);
+        return json(res, 200, { ok: true });
+      }
+      if (!dev) return json(res, 404, { error: 'Device not found' });
+      if (url.searchParams.get('action') === 'check') {
+        return json(res, 200, { ok: true, issues: await dev.check() });
+      }
+      if (url.searchParams.get('action') === 'screenshot') {
+        return json(res, 200, { ok: true, data: await dev.screenshot() });
+      }
+      return json(res, 200, { ok: true, ...dev.info() });
+    }
+    return json(res, 404, { error: 'Not found' });
+  } catch (err) {
+    return json(res, 400, { error: String(err.message || err) });
+  }
+});
+
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  if (url.pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    const sessionId = url.searchParams.get('sessionId');
+    const deviceId = url.searchParams.get('deviceId');
+    const spec = {
+      width: Number(url.searchParams.get('width') || 1280),
+      height: Number(url.searchParams.get('height') || 800),
+      isMobile: url.searchParams.get('mobile') === '1',
+      safeTop: Number(url.searchParams.get('safeTop') || 0),
+      safeBottom: Number(url.searchParams.get('safeBottom') || 0),
+      kbHeight: Number(url.searchParams.get('kb') || 0),
+    };
+    const key = deviceKey(sessionId, deviceId);
+    const socket = req.socket;
+    socket.setNoDelay(true);
+
+    (async () => {
+      let dev = devices.get(key);
+      if (!dev) {
+        dev = new Device(sessionId, deviceId, spec);
+        devices.set(key, dev);
+        await dev.open(null);
+      }
+      dev.clients.add(ws);
+      dev.clientVisibility.set(ws, true);
+      dev.clientDebug.set(ws, false);
+      // Support both wrapped {type:'open'|'input'} messages and bare input events.
+      handle(ws, dev, { type: 'ready', ...dev.info() }, true);
+
+      ws.on('message', async (raw) => {
+        let msg;
+        try {
+          msg = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        handle(ws, dev, msg, false);
+      });
+
+      ws.on('close', () => {
+        dev.clients.delete(ws);
+        dev.clientVisibility.delete(ws);
+        dev.clientDebug.delete(ws);
+        if (!dev.hasVisibleClients()) dev.endStreaming().catch(() => {});
+      });
+    })().catch((err) => {
+      try {
+        ws.send(JSON.stringify({ type: 'error', message: String(err.message || err) }));
+        ws.close();
+      } catch {}
+    });
+  });
+});
+
+const statsTimer = setInterval(async () => {
+  for (const dev of devices.values()) {
+    const debugClients = [...dev.clients].filter((ws) => dev.clientDebug.get(ws));
+    if (debugClients.length === 0) continue;
+    const stats = await dev.sampleMetrics();
+    const payload = JSON.stringify({
+      type: 'stats',
+      ...stats,
+      mode: dev.fallback ? 'fallback' : dev.isActive() ? 'active' : 'idle',
+      paused: !dev.hasVisibleClients(),
+    });
+    for (const ws of debugClients) {
+      try {
+        if (ws.readyState === 1) ws.send(payload);
+      } catch {}
+    }
+  }
+}, 2000);
+statsTimer.unref();
+
+const shutdown = async () => {
+  clearInterval(statsTimer);
+  for (const dev of devices.values()) await dev.close().catch(() => {});
+  devices.clear();
+  if (browser) await browser.close().catch(() => {});
+  process.exit(0);
+};
+
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, shutdown);
+process.on('unhandledRejection', (err) => console.error('[higen] unhandled', err));
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`[higen] control server on http://127.0.0.1:${PORT}`);
+});
