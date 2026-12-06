@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEVICE_GROUPS, DEVICE_PRESETS, findDevice, isCustomDevice, makeCustomDevice } from './devices';
-import type { DevicePreset, NotchKind } from './devices';
-import { DeviceChrome } from './DeviceChrome';
+import type { DevicePreset } from './devices';
+import { LANGS, WSDICTS, setLang, useLang } from './i18n';
 import { VirtualKeyboard } from './VirtualKeyboard';
 import {
   IconArrowsVertical,
@@ -11,7 +11,6 @@ import {
   IconCursorClick,
   IconDevices,
   IconEyeOff,
-  IconFrame,
   IconKeyboard,
   IconMoon,
   IconPlus,
@@ -58,12 +57,6 @@ interface DeviceState {
   title: string;
 }
 
-interface DeviceMetrics {
-  cpuPct: number;
-  ramMb: number;
-  mode: string;
-}
-
 const initialDeviceState: DeviceState = {
   streaming: false,
   loading: true,
@@ -81,6 +74,10 @@ type CanvasRenderer =
   | { kind: '2d'; ctx: CanvasRenderingContext2D };
 
 export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
+  const lang = useLang();
+  const t = WSDICTS[lang];
+  const [langOpen, setLangOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
   const [urlInput, setUrlInput] = useState(DEFAULT_URL);
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
   const [devices, setDevices] = useState<DevicePreset[]>([
@@ -103,9 +100,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     return saved === 'scroll' || saved === 'click-scroll' ? saved : 'off';
   });
   const [limit, setLimit] = useState<number>(6);
-  const [showBezel, setShowBezel] = useState<boolean>(
-    () => localStorage.getItem('higen-bezel') !== 'off',
-  );
   const [theme, setTheme] = useState<'dark' | 'light'>(
     () => (localStorage.getItem('higen-theme') as 'dark' | 'light') || 'dark',
   );
@@ -118,9 +112,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   });
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [showStats, setShowStats] = useState(false);
-  const [fps, setFps] = useState<Record<string, number>>({});
-  const [metrics, setMetrics] = useState<Record<string, DeviceMetrics>>({});
   const [layout, setLayout] = useState<'wrap' | 'row' | 'grid'>(() => {
     const saved = localStorage.getItem('higen-layout');
     return saved === 'row' || saved === 'grid' ? saved : 'wrap';
@@ -143,17 +134,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const deviceMenuRef = useRef<HTMLDivElement | null>(null);
   const rendererRefs = useRef<Record<string, CanvasRenderer | null>>({});
   const workerRef = useRef<Worker | null>(null);
-  const frameCounters = useRef<Record<string, { count: number; last: number }>>({});
   const visibilityRef = useRef<Record<string, boolean>>({});
-  const showStatsRef = useRef(showStats);
   const isSyncing = useRef(false);
   const lastScrollSend = useRef<Record<string, number>>({});
   const devicesRef = useRef(devices);
   const statesRef = useRef(states);
   const lastResizeSig = useRef<Record<string, string>>({});
-  useEffect(() => {
-    showStatsRef.current = showStats;
-  }, [showStats]);
   useEffect(() => {
     devicesRef.current = devices;
   }, [devices]);
@@ -222,10 +208,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   }, [devices]);
 
   useEffect(() => {
-    localStorage.setItem('higen-bezel', showBezel ? 'on' : 'off');
-  }, [showBezel]);
-
-  useEffect(() => {
     localStorage.setItem('higen-sync', syncMode);
   }, [syncMode]);
 
@@ -257,10 +239,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       bitmap.close();
       return;
     }
-    const counter = frameCounters.current[deviceId];
-    if (counter) counter.count++;
-    else frameCounters.current[deviceId] = { count: 1, last: performance.now() };
-
     const bw = canvas.width || w;
     const bh = canvas.height || h;
     if (canvas.width !== bw || canvas.height !== bh) {
@@ -350,40 +328,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   );
 
   useEffect(() => {
-    if (!showStats) return;
-    const sockets = socketsRef.current;
-    for (const ws of Object.values(sockets)) {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'debug', enabled: true }));
-      }
-    }
-    for (const id of Object.keys(frameCounters.current)) {
-      frameCounters.current[id] = { count: 0, last: performance.now() };
-    }
-    const interval = setInterval(() => {
-      const now = performance.now();
-      setFps((prev) => {
-        const next = { ...prev };
-        for (const [id, c] of Object.entries(frameCounters.current)) {
-          const dt = now - c.last;
-          next[id] = dt > 0 ? Math.round((c.count * 1000) / dt) : 0;
-          c.count = 0;
-          c.last = now;
-        }
-        return next;
-      });
-    }, 1000);
-    return () => {
-      clearInterval(interval);
-      for (const ws of Object.values(sockets)) {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'debug', enabled: false }));
-        }
-      }
-    };
-  }, [showStats]);
-
-  useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       const inInput =
@@ -396,11 +340,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       const key = ev.key.toLowerCase();
       if (key === 'escape' && devicesOpen) {
         setDevicesOpen(false);
-        return;
-      }
-      if (key === 'd' && (ev.altKey || (!inInput && !inCanvas))) {
-        ev.preventDefault();
-        setShowStats((v) => !v);
         return;
       }
       if (key === 'h' && (ev.altKey || (!inInput && !inCanvas))) {
@@ -422,6 +361,15 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [devicesOpen]);
+
+  useEffect(() => {
+    if (!langOpen) return;
+    const onDown = (ev: PointerEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(ev.target as Node)) setLangOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [langOpen]);
 
   useEffect(() => {
     const area = previewAreaRef.current;
@@ -545,8 +493,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           height: String(device.height),
           dpr: String(device.dpr),
           mobile: device.type === 'mobile' ? '1' : '0',
-          safeTop: String(device.safeArea.top),
-          safeBottom: String(device.safeArea.bottom),
           kb: String(device.keyboardHeight),
         });
       const ws = new WebSocket(wsUrl);
@@ -558,9 +504,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         opened = true;
         if (visibilityRef.current[device.id] === false) {
           ws.send(JSON.stringify({ type: 'visibility', visible: false }));
-        }
-        if (showStatsRef.current) {
-          ws.send(JSON.stringify({ type: 'debug', enabled: true }));
         }
         // Re-apply per-device emulation prefs after a reconnect.
         const prefs = statesRef.current[device.id] || initialDeviceState;
@@ -602,15 +545,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           const loading = msg.loading === true;
           const paused = msg.paused === true;
           patchState(device.id, { loading, paused, title: String(msg.title || '') });
-        } else if (msg.type === 'stats') {
-          setMetrics((prev) => ({
-            ...prev,
-            [device.id]: {
-              cpuPct: Number(msg.cpuPct) || 0,
-              ramMb: Number(msg.ramMb) || 0,
-              mode: String(msg.mode || 'idle'),
-            },
-          }));
         } else if (msg.type === 'keyboard') {
           // Server-owned state (probe-driven): apply locally, never echo back —
           // an echo made the server resize after the probe, in a round trip that
@@ -638,7 +572,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       try {
         target = normalizeUrl(rawInput ?? urlInput);
       } catch (err) {
-        showToast(`Invalid URL: ${(err as Error).message}`);
+        showToast(`${t.invalidUrl}${(err as Error).message}`);
         return;
       }
       setUrlInput(target);
@@ -652,7 +586,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       setStates(Object.fromEntries(devices.map((d) => [d.id, initialDeviceState])));
       for (const device of devices) connect(device, target);
     },
-    [connect, devices, showToast, urlInput],
+    [connect, devices, showToast, t, urlInput],
   );
 
   useEffect(() => {
@@ -676,7 +610,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     socketsRef.current[id]?.close();
     delete socketsRef.current[id];
     delete rendererRefs.current[id];
-    delete frameCounters.current[id];
     workerRef.current?.postMessage({ type: 'drop', deviceId: id });
     fetch(`/api/device?sessionId=${sessionId.current}&deviceId=${id}`, { method: 'DELETE' }).catch(() => {});
   };
@@ -689,7 +622,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         return prev.filter((d) => d.id !== device.id);
       }
       if (prev.length >= limit) {
-        showToast(`Device limit reached (${limit}). Remove one first.`);
+        showToast(t.deviceLimit.replace('{limit}', String(limit)));
         return prev;
       }
       const next = [...prev, device];
@@ -709,7 +642,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     height: 844,
     dpr: 3,
     type: 'mobile' as 'mobile' | 'tablet' | 'desktop',
-    notch: 'punch-hole' as NotchKind,
   });
 
   const addCustomDevice = () => {
@@ -741,8 +673,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         theme,
       }),
     })
-      .then((r) => (r.ok ? showToast('Workspace saved to .higen.json') : showToast('Could not save .higen.json')))
-      .catch(() => showToast('Could not save .higen.json'));
+      .then((r) => (r.ok ? showToast(t.saved) : showToast(t.couldNotSave)))
+      .catch(() => showToast(t.couldNotSave));
   };
 
   const getViewportHeight = (device: DevicePreset) => {
@@ -792,7 +724,16 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     if (kind === 'down') canvas.focus();
     const { x, y } = toViewport(device, canvas, ev);
     const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
-    sendEvent(device.id, { kind, x, y, button });
+    // buttons keeps drag-selection alive across mousemove (button held),
+    // clickCount (React .detail) enables native double-click word selection.
+    sendEvent(device.id, {
+      kind,
+      x,
+      y,
+      button,
+      buttons: ev.buttons,
+      ...(kind !== 'mouse' ? { clickCount: Math.max(1, ev.detail || 1) } : {}),
+    });
     if (kind === 'up' && syncMode === 'click-scroll' && button === 'left') {
       mirrorClick(device, x, y);
     }
@@ -883,7 +824,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         <div className="toolbar">
           <button type="button" className="btn-back" onClick={onBack}>
             <IconChevronsLeft />
-            <span>Back</span>
+            <span>{t.back}</span>
           </button>
           <div className="nav-group">
             <button type="button" onClick={() => navAction('back')} title="Back">
@@ -914,7 +855,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               ))}
           </datalist>
           <button type="button" className="btn-load" onClick={() => loadAll()}>
-            Load All
+            {t.loadAll}
           </button>
 
           <div className="device-menu-wrap" ref={deviceMenuRef}>
@@ -925,7 +866,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               title="Select devices"
             >
               <IconDevices />
-              <span>Devices ({devices.length}/{limit})</span>
+              <span>{t.devices} ({devices.length}/{limit})</span>
             </button>
             {devicesOpen && (
               <div className="device-popover">
@@ -951,7 +892,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 ))}
                 {customDevices.length > 0 && (
                   <div className="device-group">
-                    <span className="device-group-label">Custom</span>
+                    <span className="device-group-label">{t.custom}</span>
                     <div className="device-group-items">
                       {customDevices.map((device) => {
                         const isActive = devices.some((d) => d.id === device.id);
@@ -967,8 +908,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                             <button
                               type="button"
                               className="device-btn-remove"
-                              title="Delete custom device"
-                              aria-label={`Delete ${device.name}`}
+                              title={t.deleteCustom}
+                              aria-label={`${t.deleteCustom} ${device.name}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 removeCustomDevice(device.id);
@@ -983,12 +924,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                   </div>
                 )}
                 <div className="device-group">
-                  <span className="device-group-label">Custom device</span>
+                  <span className="device-group-label">{t.customDevice}</span>
                   {showCustomForm ? (
                     <div className="custom-device-form">
                       <input
                         type="text"
-                        placeholder="Name"
+                        placeholder={t.name}
                         value={customDraft.name}
                         onChange={(e) => setCustomDraft({ ...customDraft, name: e.target.value })}
                       />
@@ -1032,39 +973,60 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                             setCustomDraft({ ...customDraft, type: e.target.value as typeof customDraft.type })
                           }
                         >
-                          <option value="mobile">Mobile</option>
-                          <option value="tablet">Tablet</option>
-                          <option value="desktop">Desktop</option>
-                        </select>
-                        <select
-                          value={customDraft.notch}
-                          onChange={(e) =>
-                            setCustomDraft({ ...customDraft, notch: e.target.value as NotchKind })
-                          }
-                        >
-                          <option value="none">No cutout</option>
-                          <option value="island">Dynamic island</option>
-                          <option value="notch">Notch</option>
-                          <option value="punch-hole">Punch hole</option>
-                          <option value="home-button">Home button</option>
+                          <option value="mobile">{t.mobile}</option>
+                          <option value="tablet">{t.tablet}</option>
+                          <option value="desktop">{t.desktop}</option>
                         </select>
                       </div>
                       <div className="custom-device-actions">
                         <button type="button" className="btn-load" onClick={addCustomDevice}>
-                          Add
+                          {t.add}
                         </button>
                         <button type="button" onClick={() => setShowCustomForm(false)}>
-                          Cancel
+                          {t.cancel}
                         </button>
                       </div>
                     </div>
                   ) : (
                     <button type="button" className="device-btn custom-device-add" onClick={() => setShowCustomForm(true)}>
                       <IconPlus size={12} />
-                      <span>Add device…</span>
+                      <span>{t.addDevice}</span>
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+
+          <div className="lang-menu" ref={langMenuRef}>
+            <button
+              type="button"
+              className={`lang-btn toolbar-lang${langOpen ? ' open' : ''}`}
+              aria-haspopup="listbox"
+              aria-expanded={langOpen}
+              onClick={() => setLangOpen((v) => !v)}
+              title="Language"
+            >
+              <span aria-hidden="true">{LANGS.find((l) => l.code === lang)!.flag}</span>
+              <span className="lang-code">{lang.toUpperCase()}</span>
+            </button>
+            {langOpen && (
+              <div className="lang-dropdown" role="listbox">
+                {LANGS.map((l) => (
+                  <button
+                    key={l.code}
+                    type="button"
+                    role="option"
+                    aria-selected={l.code === lang}
+                    className={l.code === lang ? 'active' : ''}
+                    onClick={() => {
+                      setLang(l.code);
+                      setLangOpen(false);
+                    }}
+                  >
+                    <span aria-hidden="true">{l.flag}</span> {l.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -1115,7 +1077,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               +
             </button>
             <button type="button" onClick={fitZoom} title="Fit all devices to the screen">
-              Fit
+              {t.fit}
             </button>
           </div>
           <div className="segmented" title="Workspace layout">
@@ -1126,18 +1088,10 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 className={layout === mode ? 'active' : ''}
                 onClick={() => setLayout(mode)}
               >
-                {mode === 'wrap' ? 'Wrap' : mode === 'row' ? 'Row' : 'Grid'}
+                {mode === 'wrap' ? t.wrap : mode === 'row' ? t.row : t.grid}
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            className={`icon-btn toggle${showBezel ? ' on' : ''}`}
-            onClick={() => setShowBezel((v) => !v)}
-            title={showBezel ? 'Hide device frames' : 'Show device frames'}
-          >
-            <IconFrame />
-          </button>
           <button
             type="button"
             className="icon-btn"
@@ -1173,8 +1127,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         {devices.map((device) => {
           const state = states[device.id] || initialDeviceState;
           const eff = effDevice(device);
-          const m = metrics[device.id];
-          const fpsVal = fps[device.id];
           const kbOpen = state.keyboardOpen && device.keyboardHeight > 0;
           const viewportH = kbOpen ? Math.max(200, eff.height - device.keyboardHeight) : eff.height;
           return (
@@ -1215,7 +1167,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     {menuFor === device.id && (
                       <div className="device-options">
                         <div className="device-options-group">
-                          <span>Color scheme</span>
+                          <span>{t.colorScheme}</span>
                           <div className="device-options-row">
                             {(['auto', 'light', 'dark'] as const).map((scheme) => (
                               <button
@@ -1230,13 +1182,13 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                           </div>
                         </div>
                         <div className="device-options-group">
-                          <span>Network</span>
+                          <span>{t.network}</span>
                           <div className="device-options-row">
                             {(
                               [
-                                ['online', 'Online'],
+                                ['online', t.online],
                                 ['3g', '3G'],
-                                ['offline', 'Offline'],
+                                ['offline', t.offline],
                               ] as const
                             ).map(([profile, label]) => (
                               <button
@@ -1269,7 +1221,11 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 </div>
               </div>
 
-              <DeviceChrome device={eff} showFrame={showBezel}>
+              <div className="device-bare">
+                <div
+                  className="frame-body"
+                  style={{ borderRadius: `${eff.screenRadius}px`, maxWidth: `${eff.width}px`, margin: '0 auto' }}
+                >
                 <canvas
                   ref={setCanvasRef(device.id)}
                   className="device-canvas"
@@ -1301,12 +1257,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     onDismiss={() => setKeyboardOpen(device, false)}
                   />
                 )}
-                {showStats && (
-                  <div className="fps-badge">
-                    {fpsVal !== undefined ? `${fpsVal} fps` : '— fps'}
-                    {m ? ` · ${m.mode} · ${m.cpuPct}% CPU · ${m.ramMb} MB` : ''}
-                  </div>
-                )}
                 {state.paused && (
                   <div className="overlay">
                     <span>Paused (offscreen)</span>
@@ -1315,7 +1265,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 {state.loading && !state.paused && (
                   <div className="overlay">
                     <div className="spinner" />
-                    <span>Loading...</span>
+                    <span>{t.loading}</span>
                   </div>
                 )}
                 {state.error && (
@@ -1326,7 +1276,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     </button>
                   </div>
                 )}
-              </DeviceChrome>
+                </div>
+              </div>
             </div>
           );
         })}

@@ -229,7 +229,7 @@ export function makeCustomDevice(input: {
   height: number;
   dpr: number;
   type: 'mobile' | 'tablet' | 'desktop';
-  notch: NotchKind;
+  notch?: NotchKind;
 }): DevicePreset {
   const type = input.type;
   const family: DeviceFamily = type === 'mobile' ? 'android' : type === 'tablet' ? 'ipad' : 'laptop';
@@ -244,7 +244,7 @@ export function makeCustomDevice(input: {
     dpr: Math.max(1, Math.min(4, input.dpr || (mobile ? 3 : 2))),
     type,
     family,
-    notch: input.notch,
+    notch: input.notch ?? 'none',
     cornerRadius: mobile ? 34 : tablet ? 22 : 10,
     screenRadius: mobile ? 26 : tablet ? 18 : 6,
     safeArea:

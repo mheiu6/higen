@@ -150,3 +150,44 @@ D:\C\higen\
 | `/animated` (`rAF` 60Hz) | `2.0 / 2.0 / 2.0 / 2.0` | **21.7 fps** | `2.0 / 2.0 / 2.0` | `8.2%` / `5.8–7.1%` | `1.4 MB` | `116.2 MB` |
 | `/heavy` (280 card + blur/shadow) | `1.3 / 1.3 / 1.3 / 1.3` | **22.2 fps** | `1.2–1.5` | `4.5%` / `2.8–3.2%` | `1.7–1.8 MB` | `117.1 MB` |
 | `/localhost/` (Higen landing `100vh`) | `0 / 0 / 0 / 0` | `0.3 fps` (trang không cuộn) | `0 / 0 / 0` | `4.0%` / `3.4–3.6%` | `2.7–2.9 MB` | `86.6 MB` |
+
+## 8. ĐÃ HOÀN THÀNH — ĐỢT 3: NOTCH KHÔNG CHE UI + i18n ĐỒNG BỘ LANDING/WORKSPACE
+- **Notch reserved strip (giống iPhone thật):**
+  - `src/devices.ts`: helper `reservedTop(d)` — chỉ mobile có cutout (island/notch/punch-hole) mới reserve `safeArea.top`; iPhone SE (nút Home) và iPad reserve 0.
+  - `server/index.mjs`: viewport = `height - reservedTop` (cả context mới, persistent profile, và `viewportSize()`); safe-area init script inject `top = insetTop` (0 với máy có cutout vì viewport đã bắt đầu dưới notch; 20px với SE vì status bar overlay như máy thật), tham số WS mới `insetTop`.
+  - `src/DeviceChrome.tsx`: island/notch/punch-hole nằm trong `TopReserve` — dải đen `hw-top-reserve` theo luồng bình thường PHÍA TRÊN canvas, không còn absolute trùm lên nội dung.
+  - `src/ResponsivePreview.tsx`: WS gửi `safeTop = reservedTop(device)`; UI trừ reserved ở cả 3 chỗ tính viewport height (getViewportHeight, worker resize effect, render viewportH).
+  - E2E kiểm chứng: remote viewport 390x785 (844-59 với iPhone 14); trang test có header đỏ "TOP-MARKER" hiển thị đầy đủ dưới dải đen.
+- **i18n dùng chung landing ↔ workspace:**
+  - `src/i18n.ts`: store reactive (`getLang`/`setLang`/`useLang` qua `useSyncExternalStore`, localStorage `higen-lang`) + `WSDICTS` (en/vi/de/zh) cho workspace: Back, Devices, Load All, Wrap/Row/Grid, Fit, form thiết bị tuỳ chỉnh, màu/mạng, toast lỗi.
+  - `src/App.tsx`: bỏ state lang cục bộ, dùng `useLang()`/`setLang`.
+  - `src/ResponsivePreview.tsx`: dropdown ngôn ngữ compact trong toolbar (`.lang-btn.toolbar-lang`), dịch toàn bộ chuỗi hiển thị. Đổi ngôn ngữ ở workspace cập nhật landing ngay và ngược lại (đã test VI → DE hai chiều).
+
+## 9. ĐÃ HOÀN THÀNH — ĐỢT 4: XOÁ HẲN DEVICE FRAME
+- **Lý do:** khung máy vẽ tay gây quá nhiều vấn đề (notch lệch, laptop kỳ, bezel toggle lệch trạng thái...). Bỏ hẳn.
+- **Đã xoá:**
+  - `src/DeviceChrome.tsx` (vỏ máy, island, tai thỏ, lỗ khoan, nút Home, camera bar, laptop shell) — xoá file.
+  - Nút Bezel On/Off + state `showBezel` + localStorage `higen-bezel` + `IconFrame`.
+  - Toàn bộ logic viewport-reserve của Đợt 3: `reservedTop()` (devices.ts), `this.reservedTop` + safe-area init script `insetTop` (server), tham số WS `safeTop/insetTop/safeBottom`, phép trừ reserved ở 3 chỗ tính viewport height. Viewport = đúng `width x height` của thiết bị.
+  - Chọn "notch type" trong form thiết bị tuỳ chỉnh + các khoá dịch notchNone/Island/Notch/Punch/Home trong `WSDICTS` (`makeCustomDevice` nhận `notch?` mặc định 'none'). Dữ liệu notch/safeArea trong `devices.ts` giữ lại làm metadata.
+  - CSS `hw-*`, `.device-shell`, `.device-screen` khỏi style.css; panel giờ là `.device-bare > .frame-body` bo góc `screenRadius` + canvas.
+- **Sự cố:** khi xoá effect lưu bezel, phần mở `useEffect(() => {` bị bỏ sót → file lệch ngoặc, Vite báo `[PARSE_ERROR] Expected ) but found EOF` ở cuối file. Sửa bằng cách xoá khối dở dang (bài học: sau khi xoá nguyên khối bằng script, luôn chạy `npx tsc -b` ngay).
+- **Kiểm chứng:** canvas 390x844 khớp viewport backend (PNG 390x844). Dải màu nền lộ ra dưới đáy panel mobile là hành vi THẬT của Chrome mobile với trang thiếu `<meta name="viewport">` (layout viewport 980px, zoom-out ~0.4x) — không phải bug.
+
+## 10. ĐÃ HOÀN THÀNH — ĐỢT 5: BÀN PHÍM ẢO + ZOOM + BÔI ĐEN VĂN BẢN
+- **Lỗi "canvas trắng khi mở bàn phím" (đã tưởng là lỗi zoom):**
+  - Nguyên nhân thật: `setKeyboard(true)` trong `server/index.mjs` gọi `scrollIntoView({block:'center'})` trên `document.activeElement` — khi chưa focus gì, activeElement là `<body>` → trang bị cuộn xuống giữa body → canvas chỉ còn nền lavender, nhìn như stream chết. Stream không hề chết: probe WS trực tiếp xác nhận server resize viewport (390x844 → 390x553) và emit đúng 1 frame mới sau tin `keyboard`.
+  - Sửa: chỉ scrollIntoView khi activeElement là TEXTAREA/INPUT/contentEditable; bỏ qua body/htmlElement.
+  - Bàn phím ảo vốn đã scale đúng theo zoom (CSS `zoom` trên `.device-frame`): đo ở 70% — canvas 387px, keyboard 204px, keyboard nằm sát mép dưới canvas. Không cần sửa `VirtualKeyboard.tsx`.
+- **Bôi đen văn bản mặc nhiên (không thêm UI):**
+  - `server/index.mjs` `input()`: `mouseMoved` qua CDP giờ gửi kèm `buttons` (+`button` khi đang giữ chuột) — trước đây Chromium thấy hover-move khi đang kéo → selection khôngextends; `down`/`up` truyền `clickCount` vào `p.mouse.down()/up()` để double-click chọn từ.
+  - `src/ResponsivePreview.tsx` `handlePointer`: gửi `buttons: ev.buttons` mọi kind, và `clickCount: ev.detail` cho down/up.
+  - Đã kiểm chứng bằng kéo chuột qua dòng chữ trên canvas iPhone 14 → highlight "The quick brown fox jumps"; dblclick → chọn từ "quick".
+- **Gõ qua bàn phím ảo khi zoom:** click input trên canvas ở zoom 85%, bấm phím h/i → "hi" hiện trong input, keyboard giữ đúng tỷ lệ.
+- **Kiểm chứng:** `npx tsc -b` sạch, `npm run lint` 0 lỗi (5 warning cũ), `npm run build` OK.
+- **Lưu ý vận hành:** backend chỉ đọc code khi khởi động — sau khi sửa `server/index.mjs` phải restart `npm run dev` (vite hot-reload không phủ server).
+
+## 11. ĐÃ HOÀN THÀNH — ĐỢT 6: BỎ HIỂN THỊ FPS
+- Xoá hẳn overlay FPS/CPU/RAM khỏi workspace (`src/ResponsivePreview.tsx`): state `showStats`/`fps`/`metrics`, type `DeviceMetrics`, `frameCounters`, interval đếm khung, handler phím tắt `D` (và `Alt+D`), gửi tin WS `debug` khi kết nối, nhánh `msg.type === 'stats'`, JSX `.fps-badge`; xoá CSS `.fps-badge` khỏi `style.css`.
+- Phím `H` (ẩn/hiện toolbar) giữ nguyên. Backend vẫn giữ nhánh `debug`/`stats` trên WS (không có UI gọi nữa, vô hại).
+- Kiểm chứng: `npx tsc -b` sạch, lint 0 lỗi, `npm run build` OK. Vite hot-reload không cần restart server.

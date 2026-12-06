@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { initHeroCanvas } from './webgl/heroCanvas';
 import ResponsivePreview from './ResponsivePreview';
-import { DICTS, LANGS, detectLang } from './i18n';
-import type { Lang } from './i18n';
+import { DICTS, LANGS, setLang, useLang } from './i18n';
 import {
   IconArrowsVertical,
   IconChevronRight,
@@ -21,7 +20,7 @@ const FEATURE_ICONS = [IconDevices, IconArrowsVertical, IconKeyboard, IconRotate
 export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
   const [view, setView] = useState<'landing' | 'app'>('landing');
-  const [lang, setLang] = useState<Lang>(() => detectLang());
+  const lang = useLang();
   const [langOpen, setLangOpen] = useState(false);
   const langRef = useRef<HTMLDivElement | null>(null);
 
@@ -34,10 +33,6 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
-
-  useEffect(() => {
-    localStorage.setItem('higen-lang', lang);
-  }, [lang]);
 
   useEffect(() => {
     if (!langOpen) return;

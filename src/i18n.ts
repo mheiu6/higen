@@ -330,3 +330,179 @@ export const detectLang = (): Lang => {
   if (nav === 'zh') return 'zh';
   return 'en';
 };
+
+// ---------------------------------------------------------------------------
+// Shared reactive language store — landing page and workspace stay in sync.
+// ---------------------------------------------------------------------------
+import { useSyncExternalStore } from 'react';
+
+let currentLang: Lang = detectLang();
+const langListeners = new Set<() => void>();
+
+export const getLang = (): Lang => currentLang;
+
+export const setLang = (lang: Lang) => {
+  currentLang = lang;
+  localStorage.setItem('higen-lang', lang);
+  langListeners.forEach((fn) => fn());
+};
+
+export const useLang = (): Lang =>
+  useSyncExternalStore(
+    (onStoreChange) => {
+      langListeners.add(onStoreChange);
+      return () => langListeners.delete(onStoreChange);
+    },
+    getLang,
+    getLang,
+  );
+
+// ---------------------------------------------------------------------------
+// Workspace strings (preview toolbar, device popover, toasts).
+// ---------------------------------------------------------------------------
+interface WDict {
+  back: string;
+  devices: string;
+  loadAll: string;
+  wrap: string;
+  row: string;
+  grid: string;
+  fit: string;
+  custom: string;
+  customDevice: string;
+  addDevice: string;
+  name: string;
+  add: string;
+  cancel: string;
+  mobile: string;
+  tablet: string;
+  desktop: string;
+  colorScheme: string;
+  network: string;
+  online: string;
+  offline: string;
+  invalidUrl: string;
+  deviceLimit: string;
+  saved: string;
+  couldNotSave: string;
+  loading: string;
+  deleteCustom: string;
+}
+
+const wen: WDict = {
+  back: 'Back',
+  devices: 'Devices',
+  loadAll: 'Load All',
+  wrap: 'Wrap',
+  row: 'Row',
+  grid: 'Grid',
+  fit: 'Fit',
+  custom: 'Custom',
+  customDevice: 'Custom device',
+  addDevice: 'Add device…',
+  name: 'Name',
+  add: 'Add',
+  cancel: 'Cancel',
+  mobile: 'Mobile',
+  tablet: 'Tablet',
+  desktop: 'Desktop',
+  colorScheme: 'Color scheme',
+  network: 'Network',
+  online: 'Online',
+  offline: 'Offline',
+  invalidUrl: 'Invalid URL: ',
+  deviceLimit: 'Device limit reached ({limit}). Remove one first.',
+  saved: 'Workspace saved to .higen.json',
+  couldNotSave: 'Could not save .higen.json',
+  loading: 'Loading...',
+  deleteCustom: 'Delete custom device',
+};
+
+const wvi: WDict = {
+  back: 'Quay lại',
+  devices: 'Thiết bị',
+  loadAll: 'Tải tất cả',
+  wrap: 'Xuống dòng',
+  row: 'Hàng ngang',
+  grid: 'Lưới',
+  fit: 'Vừa khung',
+  custom: 'Tuỳ chỉnh',
+  customDevice: 'Thiết bị tuỳ chỉnh',
+  addDevice: 'Thêm thiết bị…',
+  name: 'Tên',
+  add: 'Thêm',
+  cancel: 'Huỷ',
+  mobile: 'Di động',
+  tablet: 'Tablet',
+  desktop: 'Desktop',
+  colorScheme: 'Giao diện màu',
+  network: 'Mạng',
+  online: 'Online',
+  offline: 'Offline',
+  invalidUrl: 'URL không hợp lệ: ',
+  deviceLimit: 'Đã đạt giới hạn thiết bị ({limit}). Hãy xoá bớt một thiết bị.',
+  saved: 'Đã lưu workspace vào .higen.json',
+  couldNotSave: 'Không thể lưu .higen.json',
+  loading: 'Đang tải...',
+  deleteCustom: 'Xoá thiết bị tuỳ chỉnh',
+};
+
+const wde: WDict = {
+  back: 'Zurück',
+  devices: 'Geräte',
+  loadAll: 'Alle laden',
+  wrap: 'Umbruch',
+  row: 'Zeile',
+  grid: 'Raster',
+  fit: 'Einpassen',
+  custom: 'Eigene',
+  customDevice: 'Eigenes Gerät',
+  addDevice: 'Gerät hinzufügen…',
+  name: 'Name',
+  add: 'Hinzufügen',
+  cancel: 'Abbrechen',
+  mobile: 'Mobil',
+  tablet: 'Tablet',
+  desktop: 'Desktop',
+  colorScheme: 'Farbschema',
+  network: 'Netzwerk',
+  online: 'Online',
+  offline: 'Offline',
+  invalidUrl: 'Ungültige URL: ',
+  deviceLimit: 'Gerätelimit erreicht ({limit}). Bitte zuerst eines entfernen.',
+  saved: 'Workspace in .higen.json gespeichert',
+  couldNotSave: '.higen.json konnte nicht gespeichert werden',
+  loading: 'Wird geladen...',
+  deleteCustom: 'Eigenes Gerät löschen',
+};
+
+const wzh: WDict = {
+  back: '返回',
+  devices: '设备',
+  loadAll: '全部加载',
+  wrap: '换行',
+  row: '一行',
+  grid: '网格',
+  fit: '适应',
+  custom: '自定义',
+  customDevice: '自定义设备',
+  addDevice: '添加设备…',
+  name: '名称',
+  add: '添加',
+  cancel: '取消',
+  mobile: '手机',
+  tablet: '平板',
+  desktop: '桌面',
+  colorScheme: '配色方案',
+  network: '网络',
+  online: '在线',
+  offline: '离线',
+  invalidUrl: '无效 URL：',
+  deviceLimit: '已达设备上限（{limit}），请先移除一个。',
+  saved: '工作区已保存到 .higen.json',
+  couldNotSave: '无法保存 .higen.json',
+  loading: '加载中...',
+  deleteCustom: '删除自定义设备',
+};
+
+export const WSDICTS: Record<Lang, WDict> = { en: wen, vi: wvi, de: wde, zh: wzh };

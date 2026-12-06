@@ -55,10 +55,9 @@ Enter the URL of the site you are developing, e.g. `http://localhost:3000`, and 
 | **Load All** | Open the URL in every panel |
 | **← / → / ⟳** | Back, forward and reload applied to every panel |
 | **Devices (N/6)** | Open popover to add or remove panels (max 6) |
-| **Add device…** | Create a custom device (name, width, height, DPR, mobile/tablet/desktop, notch type) — saved in your browser and exportable |
+| **Add device…** | Create a custom device (name, width, height, DPR, mobile/tablet/desktop) — saved in your browser and exportable |
 | **Save (💾)** | Write the current workspace (URL, open devices, custom devices) to `.higen.json` |
 | **Sync icons** | Off — Scroll sync — Click + scroll sync between panels |
-| **Frame icon** | Toggle realistic device frames (bezel) |
 | **Sun / Moon** | Toggle light / dark theme |
 | **Rotate (⟳ per panel)** | Swap portrait ↔ landscape without closing the panel |
 | **Keyboard icon per panel** | Toggle the virtual keyboard |

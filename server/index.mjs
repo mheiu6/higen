@@ -154,34 +154,6 @@ class Device {
       });
       this.page = await this.context.newPage();
     }
-    if (mobile && this.spec.safeTop) {
-      const top = Number(this.spec.safeTop) || 0;
-      const bottom = Number(this.spec.safeBottom) || 0;
-      // On a shared profile this must be page-scoped, not context-scoped — each
-      // panel has its own safe-area values.
-      await (this.sharedProfile ? this.page : this.context).addInitScript(
-        ({ top, bottom }) => {
-          const apply = () => {
-            for (const side of ['top', 'right', 'bottom', 'left']) {
-              const value = side === 'top' ? `${top}px` : side === 'bottom' ? `${bottom}px` : '0px';
-              document.documentElement.style.setProperty(`--higen-safe-${side}`, value);
-            }
-            if (!document.getElementById('higen-safe-area')) {
-              const style = document.createElement('style');
-              style.id = 'higen-safe-area';
-              style.textContent = `:root{--higen-safe-top:${top}px;--higen-safe-bottom:${bottom}px}`;
-              (document.head || document.documentElement).appendChild(style);
-            }
-          };
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', apply, { once: true });
-          } else {
-            apply();
-          }
-        },
-        { top, bottom },
-      );
-    }
     this.page.on('framenavigated', (f) => {
       if (f === this.page.mainFrame()) {
         const nextUrl = f.url();
@@ -486,9 +458,16 @@ class Device {
     try {
       await this.page.setViewportSize({ width: w, height: targetH });
       if (nextOpen) {
+        // Only scroll when a real editable field has focus — activeElement is
+        // <body> otherwise, and scrollIntoView on body yanks the page to its
+        // vertical middle, which looked like a dead/blank stream.
         await this.page.evaluate(() => {
           const el = document.activeElement;
-          if (el && typeof el.scrollIntoView === 'function') {
+          if (!el || el === document.body || el === document.documentElement) return;
+          const tag = el.tagName;
+          const editable =
+            tag === 'TEXTAREA' || tag === 'INPUT' || el.isContentEditable === true;
+          if (editable && typeof el.scrollIntoView === 'function') {
             el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
           }
         }).catch(() => {});
@@ -758,10 +737,16 @@ class Device {
       switch (ev.kind) {
         case 'mouse':
           if (this.cdp) {
+            // buttons must travel with the move: during a drag-selection the
+            // button is held, and without it Chromium sees a hover-move and
+            // never extends the text selection.
+            const btn = ev.buttons ? ev.button || 'left' : 'none';
             await this.cdp.send('Input.dispatchMouseEvent', {
               type: 'mouseMoved',
               x: px,
               y: py,
+              button: btn,
+              buttons: ev.buttons || 0,
             });
           } else {
             await p.mouse.move(px, py);
@@ -769,11 +754,11 @@ class Device {
           break;
         case 'down':
           await p.mouse.move(px, py);
-          await p.mouse.down({ button: ev.button || 'left' });
+          await p.mouse.down({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
           break;
         case 'up':
           await p.mouse.move(px, py);
-          await p.mouse.up({ button: ev.button || 'left' });
+          await p.mouse.up({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
           break;
         case 'wheel':
           if (this.cdp) {
@@ -1156,8 +1141,6 @@ server.on('upgrade', (req, socket, head) => {
       width: Number(url.searchParams.get('width') || 1280),
       height: Number(url.searchParams.get('height') || 800),
       isMobile: url.searchParams.get('mobile') === '1',
-      safeTop: Number(url.searchParams.get('safeTop') || 0),
-      safeBottom: Number(url.searchParams.get('safeBottom') || 0),
       kbHeight: Number(url.searchParams.get('kb') || 0),
     };
     const key = deviceKey(sessionId, deviceId);
