@@ -388,6 +388,15 @@ interface WDict {
   loading: string;
   deleteCustom: string;
   rerun: string;
+  measure: string;
+  mediaBar: string;
+  liveEdit: string;
+  editCss: string;
+  editText: string;
+  editApply: string;
+  editApplyAll: string;
+  editReset: string;
+  editHint: string;
   kbdMixed: string;
 }
 
@@ -418,6 +427,15 @@ const wen: WDict = {
   couldNotSave: 'Could not save .higen.json',
   loading: 'Loading...',
   rerun: 'Rerun',
+  measure: 'Measure',
+  mediaBar: 'Media queries',
+  liveEdit: 'Live edit',
+  editCss: 'Inline CSS',
+  editText: 'Text',
+  editApply: 'Apply',
+  editApplyAll: 'Style to all',
+  editReset: 'Reset',
+  editHint: 'Click an element on a device to edit it. Changes are temporary (gone on reload).',
   kbdMixed: 'Mixed',
   deleteCustom: 'Delete custom device',
 };
@@ -449,6 +467,15 @@ const wvi: WDict = {
   couldNotSave: 'Không thể lưu .higen.json',
   loading: 'Đang tải...',
   rerun: 'Chạy lại',
+  measure: 'Đo',
+  mediaBar: 'Media queries',
+  liveEdit: 'Chỉnh sửa trực tiếp',
+  editCss: 'CSS inline',
+  editText: 'Văn bản',
+  editApply: 'Áp dụng',
+  editApplyAll: 'Áp mọi thiết bị',
+  editReset: 'Hoàn tác',
+  editHint: 'Bấm vào một phần tử trên thiết bị để chỉnh sửa. Thay đổi tạm thời (mất khi reload).',
   kbdMixed: 'Không đồng nhất',
   deleteCustom: 'Xoá thiết bị tuỳ chỉnh',
 };
@@ -480,6 +507,15 @@ const wde: WDict = {
   couldNotSave: '.higen.json konnte nicht gespeichert werden',
   loading: 'Wird geladen...',
   rerun: 'Neu starten',
+  measure: 'Messen',
+  mediaBar: 'Media Queries',
+  liveEdit: 'Live-Bearbeitung',
+  editCss: 'Inline-CSS',
+  editText: 'Text',
+  editApply: 'Anwenden',
+  editApplyAll: 'Auf alle Geräte',
+  editReset: 'Zurücksetzen',
+  editHint: 'Klicke auf ein Element eines Geräts, um es zu bearbeiten. Änderungen sind temporär (beim Neuladen weg).',
   kbdMixed: 'Gemischt',
   deleteCustom: 'Eigenes Gerät löschen',
 };
@@ -511,6 +547,15 @@ const wzh: WDict = {
   couldNotSave: '无法保存 .higen.json',
   loading: '加载中...',
   rerun: '重新运行',
+  measure: '测量',
+  mediaBar: '媒体查询',
+  liveEdit: '实时编辑',
+  editCss: '内联 CSS',
+  editText: '文本',
+  editApply: '应用',
+  editApplyAll: '应用到全部',
+  editReset: '还原',
+  editHint: '点击设备上的元素进行编辑。更改是临时的（重新加载后消失）。',
   kbdMixed: '不一致',
   deleteCustom: '删除自定义设备',
 };

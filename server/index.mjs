@@ -909,6 +909,12 @@ function handle(ws, dev, msg, isReady) {
     });
     return;
   }
+  if (raw === 'nudge') {
+    // Force one frame after out-of-band page changes (e.g. Live Editor inline
+    // CSS) — the idle screencast does not emit on style-only repaints.
+    dev.captureOnce(QUALITY_SETTLED).catch(() => {});
+    return;
+  }
   if (raw === 'visibility') {
     dev.setClientVisibility(ws, msg.visible !== false).catch(() => {});
     return;
@@ -1104,6 +1110,32 @@ const server = http.createServer(async (req, res) => {
       }
       await dev.input({ kind: body.action });
       return json(res, 200, { ok: true, url: dev.page?.url() || dev.url });
+    }
+    if (url.pathname === '/api/fetch-text' && req.method === 'POST') {
+      // Fetch a remote text resource (stylesheet, manifest...) on behalf of the
+      // UI — the backend is not subject to CORS, so cross-origin CSS can be
+      // inspected. Same policy as open/normalize: http/https only, capped.
+      const body = await readBody(req);
+      let target;
+      try {
+        target = new URL(String(body.url || ''));
+      } catch {
+        return json(res, 400, { error: 'url must be absolute' });
+      }
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        return json(res, 400, { error: 'only http/https is allowed' });
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      try {
+        const r = await fetch(target, { signal: ctrl.signal, redirect: 'follow' });
+        const text = (await r.text()).slice(0, 200000);
+        return json(res, 200, { ok: r.ok, status: r.status, text: r.ok ? text : '' });
+      } catch (err) {
+        return json(res, 200, { ok: false, status: 0, text: '', error: String(err.message || err).slice(0, 200) });
+      } finally {
+        clearTimeout(timer);
+      }
     }
     if (url.pathname === '/api/device/eval' && req.method === 'POST') {
       const body = await readBody(req);

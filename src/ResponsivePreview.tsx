@@ -10,10 +10,13 @@ import {
   IconChevronsLeft,
   IconCursorClick,
   IconDevices,
+  IconEdit,
   IconEyeOff,
   IconKeyboard,
+  IconMedia,
   IconMoon,
   IconPlus,
+  IconRuler,
   IconReload,
   IconRotate,
   IconSave,
@@ -151,6 +154,23 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     return saved === 'row' || saved === 'grid' ? saved : 'wrap';
   });
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [measureOn, setMeasureOn] = useState(false);
+  const [mediaOn, setMediaOn] = useState(false);
+  const [measureBoxes, setMeasureBoxes] = useState<Record<string, { x: number; y: number; w: number; h: number; label: string } | null>>({});
+  const [mediaData, setMediaData] = useState<Record<string, { dir: 'min' | 'max'; value: number }[]>>({});
+  const [editMode, setEditMode] = useState(false);
+  const [sel, setSel] = useState<{
+    deviceId: string;
+    marker: string;
+    selector: string;
+    tag: string;
+    rect: { x: number; y: number; w: number; h: number };
+    origCss: string;
+    origText: string | null;
+    hasChildren: boolean;
+  } | null>(null);
+  const [editCssDraft, setEditCssDraft] = useState('');
+  const [editTextDraft, setEditTextDraft] = useState('');
   const [urlHistory, setUrlHistory] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('higen-url-history') || '[]');
@@ -174,8 +194,14 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const visibilityRef = useRef<Record<string, boolean>>({});
   const isSyncing = useRef(false);
   const lastScrollSend = useRef<Record<string, number>>({});
+  const lastHoverSend = useRef<Record<string, number>>({});
+  const lastMeasureSend = useRef<Record<string, number>>({});
   const devicesRef = useRef(devices);
   const statesRef = useRef(states);
+  const activeUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeUrlRef.current = activeUrl;
+  }, [activeUrl]);
   const lastResizeSig = useRef<Record<string, string>>({});
   useEffect(() => {
     devicesRef.current = devices;
@@ -484,6 +510,11 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }, []);
 
+  const nudge = useCallback(
+    (deviceId: string) => sendControl(deviceId, { type: 'nudge' }),
+    [sendControl],
+  );
+
   const toggleRotate = useCallback(
     (device: DevicePreset) => {
       const next = !(statesRef.current[device.id] || initialDeviceState).rotated;
@@ -517,6 +548,225 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     },
     [sendEvent],
   );
+
+  // Runs a JS expression inside the remote page through /api/device/eval and
+  // returns the parsed JSON result (or null on any failure). Used by the
+  // measure overlay and the media-query inspector — no server changes needed.
+  const evalOnDevice = useCallback(async (deviceId: string, expression: string): Promise<unknown> => {
+    try {
+      const r = await fetch('/api/device/eval', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: sessionId.current, deviceId, expression }),
+      });
+      if (!r.ok) return null;
+      const j = (await r.json()) as { ok?: boolean; result?: string };
+      if (!j.ok || typeof j.result !== 'string') return null;
+      try {
+        return JSON.parse(j.result);
+      } catch {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const probeMeasure = useCallback(
+    async (device: DevicePreset, x: number, y: number) => {
+      const now = Date.now();
+      if (now - (lastMeasureSend.current[device.id] || 0) < 90) return;
+      lastMeasureSend.current[device.id] = now;
+      const expression =
+        `(() => { const el = document.elementFromPoint(${x}, ${y}); if (!el) return null; ` +
+        `const r = el.getBoundingClientRect(); ` +
+        `const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; ` +
+        `return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), ` +
+        `label: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls }; })()`;
+      const res = (await evalOnDevice(device.id, expression)) as {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        label: string;
+      } | null;
+      setMeasureBoxes((prev) => ({ ...prev, [device.id]: res || null }));
+    },
+    [evalOnDevice],
+  );
+
+  const fetchMedia = useCallback(
+    async (device: DevicePreset) => {
+      // 1) Same-origin sheets are scanned in-page via cssRules.
+      const expression =
+        `(() => { const out = new Map(); const add = (ct) => { if (ct && /width/i.test(ct)) { ` +
+        `for (const m of ct.matchAll(/(min|max)-width\\s*:\\s*([\\d.]+)(px|em|rem)/gi)) { ` +
+        `let v = parseFloat(m[2]); if (m[3].toLowerCase() !== 'px') v *= 16; v = Math.round(v); ` +
+        `const key = m[1].toLowerCase() + ':' + v; if (!out.has(key)) out.set(key, { dir: m[1].toLowerCase(), value: v }); } } }; ` +
+        `const scan = (rules) => { for (const r of rules) { let ct = ''; try { ct = r.conditionText || (r.media && r.media.mediaText) || ''; } catch (e) {} add(ct); ` +
+        `if (r.cssRules) { try { scan(r.cssRules); } catch (e) {} } } }; ` +
+        `const crossOrigin = []; ` +
+        `for (const sheet of document.styleSheets) { try { scan(sheet.cssRules); } catch (e) { ` +
+        `if (sheet.href) crossOrigin.push(sheet.href); } } ` +
+        `return { found: Array.from(out.values()), crossOrigin }; })()`;
+      const res = (await evalOnDevice(device.id, expression)) as {
+        found: { dir: 'min' | 'max'; value: number }[];
+        crossOrigin: string[];
+      } | null;
+            const found = new Map<string, { dir: 'min' | 'max'; value: number }>();
+      for (const bp of res?.found || []) found.set(`${bp.dir}:${bp.value}`, bp);
+      // 2) Cross-origin sheets throw on cssRules; refetch their text through
+      // the backend (no CORS there) and parse @media conditions from it.
+      const pageUrl = activeUrlRef.current || urlInput || '';
+      for (const href of (res?.crossOrigin || []).slice(0, 10)) {
+        try {
+          const abs = new URL(href, pageUrl || location.href).href;
+          const r = await fetch('/api/fetch-text', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: abs }),
+          });
+          const data = (await r.json()) as { ok: boolean; text: string };
+          if (!data.ok || !data.text) continue;
+          for (const m of data.text.matchAll(/@media([^{]*)/gi)) {
+            const ct = m[1];
+            for (const mm of ct.matchAll(/(min|max)-width\s*:\s*([\d.]+)(px|em|rem)/gi)) {
+              let v = parseFloat(mm[2]);
+              if (mm[3].toLowerCase() !== 'px') v *= 16;
+              v = Math.round(v);
+              const key = `${mm[1].toLowerCase()}:${v}`;
+              if (!found.has(key)) found.set(key, { dir: mm[1].toLowerCase() as 'min' | 'max', value: v });
+            }
+          }
+        } catch {
+          // unreachable CDN or network failure — skip, same as before
+        }
+      }
+      const merged = Array.from(found.values()).sort((a, b) => a.value - b.value).slice(0, 40);
+      setMediaData((prev) => ({ ...prev, [device.id]: merged }));
+    },
+    [evalOnDevice],
+  );
+
+  const mediaOnRef = useRef(mediaOn);
+  useEffect(() => {
+    mediaOnRef.current = mediaOn;
+  }, [mediaOn]);
+
+  // ---- Live Editor (element picker + inline CSS/text edits via /api/device/eval).
+  // A picked element gets a unique data-higen-edit marker attribute so later
+  // edits survive scrolling; edits are ephemeral by design (gone on reload).
+  const editModeRef = useRef(editMode);
+  useEffect(() => {
+    editModeRef.current = editMode;
+    if (!editMode) {
+      // leaving edit mode clears any selection
+      setSel((cur) => {
+        if (cur) {
+          void evalOnDevice(cur.deviceId, `document.querySelector('[data-higen-edit="${cur.marker}"]')?.removeAttribute('data-higen-edit')`);
+        }
+        return null;
+      });
+    }
+  }, [editMode, evalOnDevice]);
+  const editMarkerSeq = useRef(0);
+
+  const closeEditor = useCallback(() => {
+    setSel((cur) => {
+      if (cur) {
+        void evalOnDevice(cur.deviceId, `document.querySelector('[data-higen-edit="${cur.marker}"]')?.removeAttribute('data-higen-edit')`);
+      }
+      return null;
+    });
+  }, [evalOnDevice]);
+
+  useEffect(() => {
+    if (!sel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeEditor();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sel, closeEditor]);
+
+  const pickElement = useCallback(
+    async (device: DevicePreset, x: number, y: number) => {
+      const marker = `higen-${++editMarkerSeq.current}`;
+      const expression =
+        `(() => { const el = document.elementFromPoint(${x}, ${y}); if (!el || el === document.documentElement || el === document.body) return null; ` +
+        `el.setAttribute('data-higen-edit', '${marker}'); ` +
+        `const r = el.getBoundingClientRect(); ` +
+        `const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; ` +
+        `const selector = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls; ` +
+        `return { marker: '${marker}', selector, rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }, ` +
+        `tag: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls, ` +
+        `origCss: el.getAttribute('style') || '', ` +
+        `origText: el.children.length === 0 ? el.textContent : null, hasChildren: el.children.length > 0 }; })()`;
+      const res = (await evalOnDevice(device.id, expression)) as {
+        marker: string;
+        selector: string;
+        rect: { x: number; y: number; w: number; h: number };
+        tag: string;
+        origCss: string;
+        origText: string | null;
+        hasChildren: boolean;
+      } | null;
+      if (!res) return;
+      setSel({ deviceId: device.id, ...res });
+      setEditCssDraft(res.origCss);
+      setEditTextDraft(res.origText ?? '');
+    },
+    [evalOnDevice],
+  );
+
+  const applyEdits = useCallback(async () => {
+    if (!sel) return;
+    const css = editCssDraft;
+    const text = sel.origText !== null ? editTextDraft : null;
+    const expression =
+      `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
+      `el.setAttribute('style', ${JSON.stringify(css)}); ` +
+      (text !== null ? `el.textContent = ${JSON.stringify(text)}; ` : '') +
+      `return true; })()`;
+    const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
+    if (ok) nudge(sel.deviceId);
+    showToast(ok ? `${sel.tag}: ${t.editApply}` : `${sel.tag}: lost (page changed?)`);
+  }, [sel, editCssDraft, editTextDraft, evalOnDevice, nudge, showToast, t]);
+
+  const resetEdits = useCallback(async () => {
+    if (!sel) return;
+    const expression =
+      `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
+      `el.setAttribute('style', ${JSON.stringify(sel.origCss)}); ` +
+      (sel.origText !== null ? `el.textContent = ${JSON.stringify(sel.origText)}; ` : '') +
+      `return true; })()`;
+    const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
+    if (ok) {
+      setEditCssDraft(sel.origCss);
+      if (sel.origText !== null) setEditTextDraft(sel.origText);
+      nudge(sel.deviceId);
+    }
+  }, [sel, evalOnDevice, nudge]);
+
+  // Cross-device style application: the selector captured at pick time
+  // (tag#id.class) is matched on every other device and the same inline CSS is
+  // set on the first match. Best-effort — layouts differ, ids may not exist.
+  const applyStyleToAll = useCallback(async () => {
+    if (!sel) return;
+    const sel2 = JSON.stringify(sel.selector);
+    const css2 = JSON.stringify(editCssDraft);
+    let applied = 0;
+    for (const d of devicesRef.current) {
+      if (d.id === sel.deviceId) continue;
+      const expression =
+        `(() => { const el = document.querySelector(${sel2}); if (!el) return false; el.setAttribute('style', ${css2}); return true; })()`;
+      if ((await evalOnDevice(d.id, expression)) === true) {
+        applied++;
+        nudge(d.id);
+      }
+    }
+    showToast(`${t.editApplyAll}: ${applied}/${devicesRef.current.length - 1}`);
+  }, [sel, editCssDraft, evalOnDevice, nudge, showToast, t]);
 
   const connect = useCallback(
     (device: DevicePreset, url: string) => {
@@ -591,6 +841,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           const loading = msg.loading === true;
           const paused = msg.paused === true;
           patchState(device.id, { loading, paused, title: String(msg.title || '') });
+          if (loading) setSel(null);
+          if (!loading && mediaOnRef.current) fetchMedia(device);
         } else if (msg.type === 'keyboard') {
           // Server-owned state (probe-driven): apply locally, never echo back —
           // an echo made the server resize after the probe, in a round trip that
@@ -622,7 +874,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         }, 25000);
       };
     },
-    [paintFrameFallback, patchState, showToast],
+    [paintFrameFallback, patchState, showToast, fetchMedia],
   );
 
   const loadAll = useCallback(
@@ -783,6 +1035,17 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     const canvas = canvasRefs.current[device.id];
     if (!canvas) return;
     ev.preventDefault();
+    // Live edit mode captures hover/clicks: hover highlights, click selects.
+    // Wheel still scrolls the page normally.
+    if (editModeRef.current) {
+      const { x, y } = toViewport(device, canvas, ev);
+      if (kind === 'mouse') {
+        void probeMeasure(device, x, y);
+      } else if (kind === 'down') {
+        void pickElement(device, x, y);
+      }
+      return;
+    }
     if (kind === 'down') canvas.focus();
     const { x, y } = toViewport(device, canvas, ev);
     const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
@@ -796,6 +1059,32 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       buttons: ev.buttons,
       ...(kind !== 'mouse' ? { clickCount: Math.max(1, ev.detail || 1) } : {}),
     });
+    // Hover sync: relay a plain move (no button held) at the same relative point
+    // so :hover styles and tooltips react on every panel, like Responsively.
+    if (kind === 'mouse' && ev.buttons === 0 && syncMode !== 'off') {
+      const now = Date.now();
+      if (now - (lastHoverSend.current[device.id] || 0) > 60) {
+        lastHoverSend.current[device.id] = now;
+        const srcEff = effDevice(device);
+        const srcVh = Math.max(1, getViewportHeight(device));
+        const rx = x / srcEff.width;
+        const ry = y / srcVh;
+        for (const d of devicesRef.current) {
+          if (d.id === device.id) continue;
+          const dEff = effDevice(d);
+          const dVh = Math.max(1, getViewportHeight(d));
+          sendEvent(d.id, {
+            kind: 'mouse',
+            x: Math.max(0, Math.min(dEff.width, Math.round(rx * dEff.width))),
+            y: Math.max(0, Math.min(dVh, Math.round(ry * dVh))),
+            buttons: 0,
+          });
+        }
+      }
+    }
+    if (measureOn && kind === 'mouse') {
+      void probeMeasure(device, x, y);
+    }
     if (kind === 'up' && syncMode === 'click-scroll' && button === 'left') {
       mirrorClick(device, x, y);
     }
@@ -931,13 +1220,13 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             <span>{t.back}</span>
           </button>
           <div className="nav-group">
-            <button type="button" onClick={() => navAction('back')} title="Back">
+            <button type="button" onClick={() => navAction('back')} data-tip="Back">
               <IconChevronLeft />
             </button>
-            <button type="button" onClick={() => navAction('forward')} title="Forward">
+            <button type="button" onClick={() => navAction('forward')} data-tip="Forward">
               <IconChevronRight />
             </button>
-            <button type="button" onClick={() => navAction('reload')} title="Reload all">
+            <button type="button" onClick={() => navAction('reload')} data-tip="Reload all">
               <IconReload />
             </button>
           </div>
@@ -967,7 +1256,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               type="button"
               className={`icon-btn toggle${devicesOpen ? ' on' : ''}`}
               onClick={() => setDevicesOpen((v) => !v)}
-              title="Select devices"
+              data-tip="Select devices"
             >
               <IconDevices />
               <span>{t.devices} ({devices.length}/{limit})</span>
@@ -1012,7 +1301,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                             <button
                               type="button"
                               className="device-btn-remove"
-                              title={t.deleteCustom}
+                              data-tip={t.deleteCustom}
                               aria-label={`${t.deleteCustom} ${device.name}`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1108,7 +1397,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               className="lang-btn toolbar-lang"
               aria-haspopup="listbox"
               onClick={() => setKbdMenuOpen((v) => !v)}
-              title="Keyboard language (applies to all devices)"
+              data-tip="Keyboard language (applies to all devices)"
             >
               <span aria-hidden="true">{kbCommon === 'mixed' ? '⌨' : KB_LANG_META[kbCommon].flag}</span>
               <span className="lang-code">
@@ -1143,7 +1432,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               aria-haspopup="listbox"
               aria-expanded={langOpen}
               onClick={() => setLangOpen((v) => !v)}
-              title="Language"
+              data-tip="Language"
             >
               <span aria-hidden="true">{LANGS.find((l) => l.code === lang)!.flag}</span>
               <span className="lang-code">{lang.toUpperCase()}</span>
@@ -1173,29 +1462,58 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             type="button"
             className="icon-btn"
             onClick={saveWorkspace}
-            title="Save workspace (devices, custom devices, URL) to .higen.json"
+            data-tip="Save workspace (devices, custom devices, URL) to .higen.json"
           >
             <IconSave />
           </button>
 
-          <div className="segmented" title="Panel sync">
+          <button
+            type="button"
+            className={`icon-btn toggle${measureOn ? ' on' : ''}`}
+            onClick={() => setMeasureOn((v) => !v)}
+            data-tip={t.measure}
+          >
+            <IconRuler />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn toggle${mediaOn ? ' on' : ''}`}
+            onClick={() => {
+              const next = !mediaOn;
+              setMediaOn(next);
+              if (next) for (const d of devicesRef.current) void fetchMedia(d);
+            }}
+            data-tip={t.mediaBar}
+          >
+            <IconMedia />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn toggle${editMode ? ' on' : ''}`}
+            onClick={() => setEditMode((v) => !v)}
+            data-tip={t.liveEdit}
+          >
+            <IconEdit />
+          </button>
+
+          <div className="segmented" data-tip="Panel sync">
             {(['off', 'scroll', 'click-scroll'] as SyncMode[]).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 className={syncMode === mode ? 'active' : ''}
                 onClick={() => setSyncMode(mode)}
-                title={mode === 'off' ? 'Sync off' : mode === 'scroll' ? 'Scroll sync' : 'Click + scroll sync'}
+                data-tip={mode === 'off' ? 'Sync off' : mode === 'scroll' ? 'Scroll sync' : 'Click + scroll sync'}
               >
                 {mode === 'off' ? <IconUnlink /> : mode === 'scroll' ? <IconArrowsVertical /> : <IconCursorClick />}
               </button>
             ))}
           </div>
-          <div className="segmented zoom-group" title="Workspace zoom">
+          <div className="segmented zoom-group" data-tip="Workspace zoom">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
-              title="Zoom out"
+              data-tip="Zoom out"
             >
               -
             </button>
@@ -1203,22 +1521,22 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               type="button"
               className={zoom === 1 ? 'active' : ''}
               onClick={() => setZoom(1)}
-              title="Reset zoom (100%)"
+              data-tip="Reset zoom (100%)"
             >
               {Math.round(zoom * 100)}%
             </button>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
-              title="Zoom in"
+              data-tip="Zoom in"
             >
               +
             </button>
-            <button type="button" onClick={fitZoom} title="Fit all devices to the screen">
+            <button type="button" onClick={fitZoom} data-tip="Fit all devices to the screen">
               {t.fit}
             </button>
           </div>
-          <div className="segmented" title="Workspace layout">
+          <div className="segmented" data-tip="Workspace layout">
             {(['wrap', 'row', 'grid'] as const).map((mode) => (
               <button
                 key={mode}
@@ -1234,7 +1552,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             type="button"
             className="icon-btn"
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            title="Toggle theme"
+            data-tip="Toggle theme"
           >
             {theme === 'dark' ? <IconSun /> : <IconMoon />}
           </button>
@@ -1245,19 +1563,57 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               setDevicesOpen(false);
               setToolbarHidden(true);
             }}
-            title="Hide toolbar (H)"
+            data-tip="Hide toolbar (H)"
           >
             <IconEyeOff />
           </button>
         </div>
       ) : (
         <div className="toolbar-pill">
-          <button type="button" onClick={() => setToolbarHidden(false)} title="Show toolbar (H)">
+          <button type="button" onClick={() => setToolbarHidden(false)} data-tip="Show toolbar (H)">
             Show Bar (H)
           </button>
-          <button type="button" onClick={() => navAction('reload')} title="Reload all">
+          <button type="button" onClick={() => navAction('reload')} data-tip="Reload all">
             <IconReload />
           </button>
+        </div>
+      )}
+
+      {sel && (
+        <div className="edit-panel">
+          <div className="edit-panel-head">
+            <span className="edit-panel-tag">{sel.tag}</span>
+            <button type="button" onClick={closeEditor} title="Close (Esc)">
+              ×
+            </button>
+          </div>
+          <p className="edit-panel-hint">{t.editHint}</p>
+          <label className="edit-panel-label">
+            {t.editCss}
+            <textarea
+              rows={5}
+              spellCheck={false}
+              value={editCssDraft}
+              onChange={(e) => setEditCssDraft(e.target.value)}
+            />
+          </label>
+          {sel.origText !== null && (
+            <label className="edit-panel-label">
+              {t.editText}
+              <input type="text" value={editTextDraft} onChange={(e) => setEditTextDraft(e.target.value)} />
+            </label>
+          )}
+          <div className="edit-panel-actions">
+            <button type="button" className="btn-load" onClick={applyEdits}>
+              {t.editApply}
+            </button>
+            <button type="button" onClick={resetEdits}>
+              {t.editReset}
+            </button>
+            <button type="button" onClick={applyStyleToAll} title="Apply the same inline CSS via the picked selector on every other device">
+              {t.editApplyAll}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1385,10 +1741,26 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                   onMouseMove={handlePointer(device, 'mouse')}
                   onMouseDown={handlePointer(device, 'down')}
                   onMouseUp={handlePointer(device, 'up')}
+                  onMouseLeave={() => setMeasureBoxes((prev) => ({ ...prev, [device.id]: null }))}
                   onWheel={handleWheel(device)}
                   onKeyDown={handleKey(device)}
                   onContextMenu={(e) => e.preventDefault()}
                 />
+                {(measureOn || editMode) && measureBoxes[device.id] && (
+                  <div
+                    className={`measure-box${editMode ? ' picker' : ''}`}
+                    style={{
+                      left: measureBoxes[device.id]!.x,
+                      top: measureBoxes[device.id]!.y,
+                      width: measureBoxes[device.id]!.w,
+                      height: measureBoxes[device.id]!.h,
+                    }}
+                  >
+                    <span className={`measure-label${measureBoxes[device.id]!.y < 30 ? ' below' : ''}`}>
+                      {measureBoxes[device.id]!.label} {measureBoxes[device.id]!.w}×{measureBoxes[device.id]!.h}
+                    </span>
+                  </div>
+                )}
                 {kbOpen && (
                   <VirtualKeyboard
                     family={device.family}
@@ -1458,6 +1830,27 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 )}
                 </div>
               </div>
+              {mediaOn && (mediaData[device.id]?.length || 0) > 0 && (
+                <div className="media-bar" title={t.mediaBar} style={{ maxWidth: `${eff.width}px`, margin: '0 auto' }}>
+                  {mediaData[device.id]!.map((bp) => {
+                    const maxW = Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120;
+                    const active = bp.dir === 'min' ? eff.width >= bp.value : eff.width <= bp.value;
+                    return (
+                      <span
+                        key={`${bp.dir}:${bp.value}`}
+                        className={`media-tick ${bp.dir}${active ? ' active' : ''}`}
+                        style={{ left: `${(bp.value / maxW) * 100}%` }}
+                        title={`${bp.dir}-width: ${bp.value}px`}
+                      />
+                    );
+                  })}
+                  <span
+                    className="media-marker"
+                    style={{ left: `${(eff.width / (Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120)) * 100}%` }}
+                    title={`${eff.width}px viewport`}
+                  />
+                </div>
+              )}
               </div>
             </div>
           );

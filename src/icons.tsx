@@ -146,3 +146,23 @@ export const IconSave = (p: IconProps) => (
     <path d="M17 21v-8H7v8M7 3v5h8" />
   </Svg>
 );
+
+export const IconRuler = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 15.5 15.5 3l5.5 5.5L8.5 21z" />
+    <path d="M7 17l2-2M10 20l2-2M4 14l2-2M14 4l2 2M17 7l2 2M20 10l-2 2" />
+  </Svg>
+);
+
+export const IconMedia = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M2 8h20M2 16h20M7 4v12M17 8v12" />
+  </Svg>
+);
+
+export const IconEdit = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+  </Svg>
+);
