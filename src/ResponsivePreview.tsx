@@ -54,6 +54,7 @@ interface DeviceState {
   colorScheme: 'auto' | 'light' | 'dark';
   network: 'online' | '3g' | 'offline';
   error: string | null;
+  connecting: boolean;
   title: string;
 }
 
@@ -66,7 +67,17 @@ const initialDeviceState: DeviceState = {
   colorScheme: 'auto',
   network: 'online',
   error: null,
+  connecting: false,
   title: '',
+};
+
+type KbLang = 'en' | 'vi' | 'de' | 'zh';
+
+const KB_LANG_META: Record<KbLang, { flag: string; label: string }> = {
+  en: { flag: '🇬🇧', label: 'English (QWERTY)' },
+  vi: { flag: '🇻🇳', label: 'Tiếng Việt (Telex)' },
+  de: { flag: '🇩🇪', label: 'Deutsch (QWERTZ)' },
+  zh: { flag: '🇨🇳', label: '中文 (Pinyin)' },
 };
 
 type CanvasRenderer =
@@ -77,6 +88,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const lang = useLang();
   const t = WSDICTS[lang];
   const [langOpen, setLangOpen] = useState(false);
+  const [kbdMenuOpen, setKbdMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const [urlInput, setUrlInput] = useState(DEFAULT_URL);
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
@@ -100,6 +112,28 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     return saved === 'scroll' || saved === 'click-scroll' ? saved : 'off';
   });
   const [limit, setLimit] = useState<number>(6);
+  const [kbLangs, setKbLangs] = useState<Record<string, KbLang>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-kblangs') || '{}');
+      return typeof saved === 'object' && saved ? saved : {};
+    } catch {
+      return {};
+    }
+  });
+  const deviceKbLang = (id: string): KbLang => kbLangs[id] || 'en';
+  const setDeviceKbLang = (id: string, next: KbLang) => {
+    setKbLangs((prev) => {
+      const map = { ...prev, [id]: next };
+      localStorage.setItem('higen-kblangs', JSON.stringify(map));
+      return map;
+    });
+  };
+  const setAllKbLang = (next: KbLang) => {
+    const map: Record<string, KbLang> = {};
+    for (const d of devicesRef.current) map[d.id] = next;
+    localStorage.setItem('higen-kblangs', JSON.stringify(map));
+    setKbLangs(map);
+  };
   const [theme, setTheme] = useState<'dark' | 'light'>(
     () => (localStorage.getItem('higen-theme') as 'dark' | 'light') || 'dark',
   );
@@ -129,11 +163,14 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const sessionId = useRef(Math.random().toString(36).slice(2) + Date.now().toString(36));
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
   const frameRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scalerRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [frameHeights, setFrameHeights] = useState<Record<string, number>>({});
   const socketsRef = useRef<Record<string, WebSocket | null>>({});
   const previewAreaRef = useRef<HTMLDivElement | null>(null);
   const deviceMenuRef = useRef<HTMLDivElement | null>(null);
   const rendererRefs = useRef<Record<string, CanvasRenderer | null>>({});
   const workerRef = useRef<Worker | null>(null);
+  const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
   const visibilityRef = useRef<Record<string, boolean>>({});
   const isSyncing = useRef(false);
   const lastScrollSend = useRef<Record<string, number>>({});
@@ -484,6 +521,10 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const connect = useCallback(
     (device: DevicePreset, url: string) => {
       socketsRef.current[device.id]?.close();
+      const oldTmr = errorTimersRef.current[device.id];
+      if (oldTmr) clearTimeout(oldTmr);
+      errorTimersRef.current[device.id] = null;
+      patchState(device.id, { error: null, connecting: false });
       const wsUrl =
         `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?` +
         new URLSearchParams({
@@ -529,8 +570,13 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           // re-render the whole panel tree at the frame rate and jank the UI
           // exactly when the keyboard transition needs the main thread.
           const st = statesRef.current[device.id] || initialDeviceState;
-          if (!st.streaming || st.loading || st.paused || st.error) {
-            patchState(device.id, { streaming: true, loading: false, paused: false, error: null });
+          if (!st.streaming || st.loading || st.paused || st.error || st.connecting) {
+            const tmr = errorTimersRef.current[device.id];
+            if (tmr) {
+              clearTimeout(tmr);
+              errorTimersRef.current[device.id] = null;
+            }
+            patchState(device.id, { streaming: true, loading: false, paused: false, error: null, connecting: false });
           }
           return;
         }
@@ -561,7 +607,20 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         }
       };
       ws.onclose = () => patchState(device.id, { streaming: false });
-      ws.onerror = () => patchState(device.id, { error: 'Backend unreachable. Is `npm run dev` running?' });
+      ws.onerror = () => {
+        // Never show a hard error while the socket may still recover: show the
+        // loading spinner with a Rerun button, and only report failure after 25s.
+        patchState(device.id, { error: null, connecting: true });
+        const prev = errorTimersRef.current[device.id];
+        if (prev) clearTimeout(prev);
+        errorTimersRef.current[device.id] = setTimeout(() => {
+          errorTimersRef.current[device.id] = null;
+          const st = statesRef.current[device.id] || initialDeviceState;
+          if (!st.streaming) {
+            patchState(device.id, { connecting: false, error: 'Backend unreachable. Is `npm run dev` running?' });
+          }
+        }, 25000);
+      };
     },
     [paintFrameFallback, patchState, showToast],
   );
@@ -607,6 +666,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   );
 
   const cleanupDeviceClient = (id: string) => {
+    const tmr = errorTimersRef.current[id];
+    if (tmr) clearTimeout(tmr);
+    errorTimersRef.current[id] = null;
     socketsRef.current[id]?.close();
     delete socketsRef.current[id];
     delete rendererRefs.current[id];
@@ -754,6 +816,36 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     [],
   );
 
+  const setScalerRef = useCallback(
+    (deviceId: string) => (el: HTMLDivElement | null) => {
+      scalerRefs.current[deviceId] = el;
+    },
+    [],
+  );
+
+  // transform: scale does not shrink the layout box, so the outer frame needs an
+  // explicit height = unscaled content height x zoom. The observer reports the
+  // unscaled height whenever content changes (keyboard toggle, rotate, label).
+  useEffect(() => {
+    const ro = new ResizeObserver((entries) => {
+      setFrameHeights((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const e of entries) {
+          const el = e.target as HTMLElement;
+          const id = el.dataset.deviceId;
+          if (id && next[id] !== el.offsetHeight) {
+            next[id] = el.offsetHeight;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+    for (const el of Object.values(scalerRefs.current)) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  }, [devices]);
+
   const handleWheel = (device: DevicePreset) => (ev: React.WheelEvent) => {
     const canvas = canvasRefs.current[device.id];
     if (!canvas) return;
@@ -792,9 +884,17 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
 
   const handleKey = (device: DevicePreset) => (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.nativeEvent.isComposing) return;
     const key = keyToPlaywright(ev);
     if (!key) return;
     ev.preventDefault();
+    if (key.length === 1 && key.charCodeAt(0) > 0x7f) {
+      // Non-ASCII characters (Vietnamese, German umlauts, CJK, ...) cannot go
+      // through keyboard.press — insertText handles any Unicode.
+      sendEvent(device.id, { kind: 'type', text: key });
+      if (syncMode === 'click-scroll') sendToAll({ kind: 'type', text: key }, device.id);
+      return;
+    }
     sendEvent(device.id, { kind: 'key', action: 'press', key });
     if (syncMode === 'click-scroll') sendToAll({ kind: 'key', action: 'press', key }, device.id);
   };
@@ -809,8 +909,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     setZoom(Math.max(0.2, Math.round(scale * 100) / 100));
   };
 
-  const navAction = (action: 'back' | 'forward' | 'reload') => {
-    sendToAll({ kind: action });
+  const kbCommon: KbLang | 'mixed' =
+    devices.length === 0 ? 'en' : devices.every((d) => deviceKbLang(d.id) === deviceKbLang(devices[0].id))
+      ? deviceKbLang(devices[0].id)
+      : 'mixed';
+
+  const navAction = (action: 'back' | 'forward' | 'reload') => {    sendToAll({ kind: action });
     setStates((prev) => {
       const next = { ...prev };
       for (const d of devices) next[d.id] = { ...(next[d.id] || initialDeviceState), loading: true };
@@ -1001,6 +1105,40 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           <div className="lang-menu" ref={langMenuRef}>
             <button
               type="button"
+              className="lang-btn toolbar-lang"
+              aria-haspopup="listbox"
+              onClick={() => setKbdMenuOpen((v) => !v)}
+              title="Keyboard language (applies to all devices)"
+            >
+              <span aria-hidden="true">{kbCommon === 'mixed' ? '⌨' : KB_LANG_META[kbCommon].flag}</span>
+              <span className="lang-code">
+                {kbCommon === 'mixed' ? t.kbdMixed : kbCommon.toUpperCase()}
+              </span>
+            </button>
+            {kbdMenuOpen && (
+              <div className="lang-dropdown" role="listbox">
+                {(['en', 'vi', 'de', 'zh'] as KbLang[]).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    role="option"
+                    aria-selected={kbCommon === code}
+                    className={kbCommon === code ? 'active' : ''}
+                    onClick={() => {
+                      setAllKbLang(code);
+                      setKbdMenuOpen(false);
+                    }}
+                  >
+                    <span aria-hidden="true">{KB_LANG_META[code].flag}</span> {KB_LANG_META[code].label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lang-menu" ref={langMenuRef}>
+            <button
+              type="button"
               className={`lang-btn toolbar-lang${langOpen ? ' open' : ''}`}
               aria-haspopup="listbox"
               aria-expanded={langOpen}
@@ -1129,14 +1267,25 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           const eff = effDevice(device);
           const kbOpen = state.keyboardOpen && device.keyboardHeight > 0;
           const viewportH = kbOpen ? Math.max(200, eff.height - device.keyboardHeight) : eff.height;
+          // The virtual keyboard is a 1:1 replica of the real device keyboard:
+          // while it is open the frame locks to 100% so the keys stay true to
+          // life and exactly span the device width (no overflow, no scaling).
+          const frameZoom = kbOpen ? 1 : zoom;
+          const scaledH = (frameHeights[device.id] || 0) * frameZoom;
           return (
             <div
               key={device.id}
               className="device-frame"
               ref={setFrameRef(device.id)}
               data-device-id={device.id}
-              style={{ zoom }}
+              style={{ width: eff.width * frameZoom, height: scaledH || undefined }}
             >
+              <div
+                className="frame-scaler"
+                ref={setScalerRef(device.id)}
+                data-device-id={device.id}
+                style={{ width: eff.width, transform: `scale(${frameZoom})` }}
+              >
               <div className="device-label" style={{ maxWidth: `${eff.width}px` }}>
                 <span>
                   {device.name}{' '}
@@ -1246,6 +1395,15 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     height={device.keyboardHeight}
                     enterKeyHint={state.enterKeyHint}
                     inputType={state.inputType}
+                    lang={deviceKbLang(device.id)}
+                    onCycleLang={() =>
+                      setDeviceKbLang(
+                        device.id,
+                        (['en', 'vi', 'de', 'zh'] as KbLang[])[
+                          (['en', 'vi', 'de', 'zh'].indexOf(deviceKbLang(device.id)) + 1) % 4
+                        ],
+                      )
+                    }
                     onType={(text) => {
                       sendEvent(device.id, { kind: 'type', text });
                       if (syncMode === 'click-scroll') sendToAll({ kind: 'type', text }, device.id);
@@ -1268,15 +1426,38 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     <span>{t.loading}</span>
                   </div>
                 )}
+                {(state.loading || state.connecting) && !state.paused && !state.error && (
+                  <div className="overlay">
+                    <div className="spinner" />
+                    <span>{t.loading}</span>
+                    <button
+                      type="button"
+                      className="overlay-rerun"
+                      onClick={() => {
+                        cleanupDeviceClient(device.id);
+                        if (activeUrl) connect(device, activeUrl);
+                      }}
+                    >
+                      {t.rerun}
+                    </button>
+                  </div>
+                )}
                 {state.error && (
                   <div className="overlay error">
                     <span>{state.error}</span>
-                    <button type="button" onClick={() => activeUrl && connect(device, activeUrl)}>
-                      Retry
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cleanupDeviceClient(device.id);
+                        if (activeUrl) connect(device, activeUrl);
+                      }}
+                    >
+                      {t.rerun}
                     </button>
                   </div>
                 )}
                 </div>
+              </div>
               </div>
             </div>
           );

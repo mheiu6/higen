@@ -387,6 +387,8 @@ interface WDict {
   couldNotSave: string;
   loading: string;
   deleteCustom: string;
+  rerun: string;
+  kbdMixed: string;
 }
 
 const wen: WDict = {
@@ -415,6 +417,8 @@ const wen: WDict = {
   saved: 'Workspace saved to .higen.json',
   couldNotSave: 'Could not save .higen.json',
   loading: 'Loading...',
+  rerun: 'Rerun',
+  kbdMixed: 'Mixed',
   deleteCustom: 'Delete custom device',
 };
 
@@ -444,6 +448,8 @@ const wvi: WDict = {
   saved: 'Đã lưu workspace vào .higen.json',
   couldNotSave: 'Không thể lưu .higen.json',
   loading: 'Đang tải...',
+  rerun: 'Chạy lại',
+  kbdMixed: 'Không đồng nhất',
   deleteCustom: 'Xoá thiết bị tuỳ chỉnh',
 };
 
@@ -473,6 +479,8 @@ const wde: WDict = {
   saved: 'Workspace in .higen.json gespeichert',
   couldNotSave: '.higen.json konnte nicht gespeichert werden',
   loading: 'Wird geladen...',
+  rerun: 'Neu starten',
+  kbdMixed: 'Gemischt',
   deleteCustom: 'Eigenes Gerät löschen',
 };
 
@@ -502,6 +510,8 @@ const wzh: WDict = {
   saved: '工作区已保存到 .higen.json',
   couldNotSave: '无法保存 .higen.json',
   loading: '加载中...',
+  rerun: '重新运行',
+  kbdMixed: '不一致',
   deleteCustom: '删除自定义设备',
 };
 

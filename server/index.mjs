@@ -656,6 +656,13 @@ class Device {
     this.settleTimer = setTimeout(async () => {
       this.settleTimer = null;
       if (!this.hasVisibleClients() || this.fallback || !this.page) return;
+      // Typing sessions: keep the active cast alive while the virtual keyboard
+      // is open. Tearing it down on every >1.8s pause and rebuilding it on the
+      // next keypress produced a visible ~500ms hiccup mid-sentence.
+      if (this.keyboardOpen) {
+        this.scheduleSettle();
+        return;
+      }
       if (this.isActive()) {
         this.scheduleSettle();
         return;

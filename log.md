@@ -191,3 +191,31 @@ D:\C\higen\
 - Xoá hẳn overlay FPS/CPU/RAM khỏi workspace (`src/ResponsivePreview.tsx`): state `showStats`/`fps`/`metrics`, type `DeviceMetrics`, `frameCounters`, interval đếm khung, handler phím tắt `D` (và `Alt+D`), gửi tin WS `debug` khi kết nối, nhánh `msg.type === 'stats'`, JSX `.fps-badge`; xoá CSS `.fps-badge` khỏi `style.css`.
 - Phím `H` (ẩn/hiện toolbar) giữ nguyên. Backend vẫn giữ nhánh `debug`/`stats` trên WS (không có UI gọi nữa, vô hại).
 - Kiểm chứng: `npx tsc -b` sạch, lint 0 lỗi, `npm run build` OK. Vite hot-reload không cần restart server.
+
+## 12. ĐÃ HOÀN THÀNH — ĐỢT 7: FIX GIẬT KHI GÕ + BÀN PHÍM KHÔNG THEO ZOOM
+- **Giật khi gõ vào ô search:** sau 1.8s ngừng gõ, `scheduleSettle()` hạ screencast active → lần gõ kế phải dựng lại cast (~500ms khựng). Sửa trong `server/index.mjs`: khi `keyboardOpen` thì `scheduleSettle()` tự lên lịch lại (guard giữ cast active suốt phiên gõ) — không còn churn teardown/rebuild giữa chừng. Gap còn lại p50 ~150ms là bản chất burst compositor của CDP screencast, không xử lý được thêm.
+- **Bàn phím scale theo zoom workspace (không giống thật):** keyboard nằm trong `.device-frame` chịu `zoom` → phóng to/thoái theo zoom của người dùng. Sửa: thay `style={{ zoom }}` bằng `transform: scale()` trên div con mới `.frame-scaler` (transform-origin top left) + frame đặt `width/height` đã nhân zoom, `overflow: hidden`; và khi bàn phím mở (`kbOpen`) thì `frameZoom = 1` — frame khoá ở 100% kích thước thật, fit đúng bề rộng thiết bị, không tràn/lấn nền; đóng bàn phím trở lại zoom cũ.
+- `toViewport` dựa trên getBoundingClientRect nên không đổi; ResizeObserver đo `offsetHeight` của `.frame-scaler` qua `data-device-id`.
+- Lưu ý: với transform, grid/row clamp max-width tràn về hình ảnh thay vì reflow — chấp nhận vì giống hành vi zoom cũ.
+- Gotcha: wrapper `window.WebSocket` trong `addInitScript` phải copy các hằng CONNECTING/OPEN/CLOSING/CLOSED, nếu không `ws.readyState === WebSocket.OPEN` fail âm thầm → thiết bị kẹt "Loading...".
+- Kiểm chứng: `npx tsc -b` sạch; lint 0 lỗi (1 warning dependency array); `npm run build` OK. Ở zoom 55%: frame mở bàn phím đúng 390px thật, gõ "hi" OK, đóng phím frame về đúng cỡ zoom; bôi đen văn bản kéo-chuột + dblclick vẫn hoạt động sau khi đổi sang transform.
+- **Vận hành:** sửa `server/index.mjs` phải restart `npm run dev` (vite hot-reload không phủ server).
+
+## 13. ĐÃ HOÀN THÀNH — ĐỢT 8: LOADING/RERUN + GÕ ĐA NGÔN NGỮ (VI/DE/ZH)
+- **Loading thay lỗi backend:** xoá lỗi đỏ tức thời khỏi `ws.onerror` (`src/ResponsivePreview.tsx`). Khi WS lỗi/đóng chưa nối được → overlay spinner + "Loading..." + nút **Rerun** (dưới cả loading thường lẫn `connecting`); chỉ sau 25s vẫn không stream mới hiện lại dòng "Backend unreachable. Is `npm run dev` running?" (timer `errorTimersRef`, nhận frame bất kỳ là xoá timer + trạng thái). Rerun = cleanupDeviceClient + connect lại.
+- **Đường ống Unicode:** `handleKey` gửi ký tự >0x7F qua tin `type` (`p.keyboard.insertText`) thay vì `press`; bỏ qua sự kiện đang composing (IME). Phím điều khiển giữ `press`. Server không đổi (nhánh `type` có sẵn).
+- **Bàn phím ảo 4 layout (`src/VirtualKeyboard.tsx` viết lại):**
+  - EN: QWERTY như cũ.
+  - VI: QWERTY + hàng chữ có sẵn ă â đ ê ô ơ ư + 5 phím dấu s/f/r/x/j; **telex nội bộ**: gõ aa→â, aw→ă, dd→đ, oo→ô, ee→ê, ow→ơ, uw→ư, và a+s→á (backspace + chèn ký tự ghép, hỗ trợ dấu trên nguyên âm đã ghép: a+s sau â → ấ).
+  - DE: QWERTZ như bàn phím laptop Đức — z/y đảo, phím ü ö ä ß bấm trực tiếp.
+  - ZH: IME pinyin lite — buffer pinyin + bảng ~350 âm tiết (ký tự thông dụng) + ~40 từ ghép (nihao→你好); strip gợi ý hiện ứng viên, space = chọn ứng viên đầu, ✕ xoá buffer, phím không ghép được thì xả raw. Prefix khớp (`hasPinyinPrefix`) giữ buffer khi âm tiết chưa hoàn chỉnh.
+- **Chuyển ngôn ngữ:** phím globe trên VK xoay EN→VI→DE→ZH **riêng từng thiết bị** (label EN/VI/DE/中); dropdown mới trên toolbar áp cho **tất cả** thiết bị, hiển thị "Mixed"/tương ứng 4 ngôn ngữ khi lệch nhau. Lưu `localStorage higen-kblangs`.
+- i18n: thêm khoá `rerun`, `kbdMixed` cho en/vi/de/zh. CSS mới: `.overlay-rerun`, `.vk-strip-pinyin/cand/clear`, `.vk-row-accent`, `.vk-key-accent`.
+- **Kiểm chứng e2e:** probe WS thô gõ "Việt"+"ü"+"你好"+Backspace → echo đúng "Việtü你"; Playwright trên UI: globe xoay đúng 4 lang, accent row VI hiện, telex a+s → "á" trong input remote, DE có phím ü, ZH gõ n+i → ứng viên "你 尼 妮 匿", space → chèn "你". Chặn WS bằng routeWebSocket → 3 panel spinner + Rerun, 0 lỗi đỏ. `npx tsc -b` sạch, lint 0 lỗi (2 warning dep-array), `npm run build` OK.
+- Lưu ý: IME ZH là bản lite — từ ngoài bảng sẽ bị xả nguyên văn; telex chỉ hoạt động trên bàn phím ảo (gõ vật lý nhờ insertText hỗ trợ Unicode trực tiếp).
+
+## 14. ĐÃ HOÀN THÀNH — ĐỢT 9: FIX MẤT UI BÊN PHẢI Ở CHẾ ĐỘ ROW
+- **Hiện tượng:** ở zoom 72% + Row, panel MacBook (và mép phải iPad) bị cắt mất phần bên phải.
+- **Nguyên nhân:** `.device-frame` là flex item của `.preview-area.layout-row` với `flex-shrink` mặc định = 1. Vì khung có `overflow: hidden`, `min-width: auto` của flex item triệt tiêu về 0 → khi tổng bề rộng khung vượt cửa sổ, flexbox **né** các khung nhỏ lại thay vì tràn ra để kích hoạt `overflow-x: auto` của container; phần nội dung scaler vượt khung bị `overflow: hidden` cắt mất. Repro ở cửa sổ 1400px: khung iPhone bị né còn 209px trong khi scaler 281px.
+- **Sửa:** thêm `.preview-area.layout-row .device-frame { flex-shrink: 0; }` (src/style.css) — khung giữ nguyên bề rộng đã scale, container tràn ra và hiện scrollbar ngang như thiết kế.
+- **Kiểm chứng:** repro Playwright 1400px sau fix → khung đúng 281/553/922px; `npm run build` OK. Sửa thuần CSS nên chỉ cần hot-reload, không restart server.
