@@ -219,6 +219,30 @@ export const DEVICE_PRESETS: DevicePreset[] = [
   },
 ];
 
+export type Browser = 'chromium' | 'firefox' | 'webkit' | 'edge';
+
+export const BROWSERS: { id: Browser; label: string }[] = [
+  { id: 'chromium', label: 'Chromium' },
+  { id: 'edge', label: 'Edge' },
+  { id: 'firefox', label: 'Firefox' },
+  { id: 'webkit', label: 'WebKit (Safari)' },
+];
+
+// WebKit builds exist for iOS/iPadOS only (Safari is the default engine on
+// Apple devices); on Windows/Linux the Playwright WebKit binary still renders
+// Safari's engine, but it is offered just where users actually test it.
+export function browsersFor(family: DeviceFamily): Browser[] {
+  switch (family) {
+    case 'iphone':
+    case 'ipad':
+      return ['chromium', 'edge', 'firefox', 'webkit'];
+    case 'android':
+    case 'laptop':
+    default:
+      return ['chromium', 'edge', 'firefox'];
+  }
+}
+
 export const findDevice = (id: string) => DEVICE_PRESETS.find((d) => d.id === id);
 
 // Build a full preset from the custom-device form; visual defaults follow the

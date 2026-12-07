@@ -4,13 +4,17 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { WebSocketServer } from 'ws';
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 
 const PORT = Number(process.env.HIGEN_PORT || 8787);
 const MAX_DEVICES = 6;
 const QUALITY_ACTIVE = 58;
 const QUALITY_SETTLED = 78;
+const QUALITY_CRISP = 92;
+const STAGGER_DEPTH = 4;
+const STAGGER_STEP_MS = 16;
 const CAST_FPS_ACTIVE = 25;
 const CAST_FPS_IDLE = 2;
 const ACTIVE_FRAME_MS = Math.round(1000 / CAST_FPS_ACTIVE);
@@ -25,10 +29,55 @@ const REPAINT_MS_IDLE = 250;
 const blankThreshold = (w, h) => Math.max(600, Math.round((w * h) / 150));
 const BLANK_STREAK_LIMIT = 6;
 const FRAME_MAX_WIDTH = 1280;
+const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+loopDelay.enable();
+
+// Screenshot-polling pipeline for engines without a screencast API (Firefox,
+// WebKit). Adaptive: ~12fps while the user interacts, ~2fps idle; JPEG 75
+// keeps frames small enough to stay near the Chromium pipeline's latency.
+
+const POLL_FPS_IDLE = 2;const POLL_BURST = 4; // concurrent screenshots per active tick (overlapped encode)
+const POLL_ACTIVE_GAP = 40; // ~25fps pacing ceiling; burst hides encode latency
+const POLL_FRAME_MS_IDLE = Math.round(1000 / POLL_FPS_IDLE);
+const POLL_QUALITY_ACTIVE = 75;
+const POLL_QUALITY_IDLE = 75;
+const POLL_IDLE_REPEAT_LIMIT = 4; // after N identical frames, drop to idle cadence
+
+const BROWSER_ENGINES = {
+  chromium: () => chromium,
+  edge: () => chromium,
+  firefox: () => firefox,
+  webkit: () => webkit,
+};
+const CDP_BROWSERS = new Set(['chromium', 'edge']);
+const withCdp = (b) => CDP_BROWSERS.has(b);
+
+function browserLaunchOptions(name) {
+  if (name === 'edge') {
+    return { channel: 'msedge', headless: true, args: LAUNCH_ARGS };
+  }
+  if (name === 'chromium') {
+    return { channel: 'chromium', headless: true, args: LAUNCH_ARGS };
+  }
+  if (name === 'firefox') {
+    return {
+      headless: true,
+      firefoxUserPrefs: {
+        'general.smoothScroll': false,
+        'gfx.webrender.all': true,
+        'layers.acceleration.force-enabled': true,
+        'layout.frame_rate': 60,
+      },
+    };
+  }
+  return { headless: true };
+}
 
 let browser = null;
 let launching = null;
+let launchingKey = null;
 let browserCdp = null;
+const browsersByName = new Map();
 const devices = new Map();
 
 // Opt-in persistent profile (HIGEN_PERSIST=1): one Chromium user-data dir at
@@ -46,8 +95,11 @@ const LAUNCH_ARGS = [
   '--no-sandbox',
 ];
 
-async function getBrowser() {
-  if (PERSIST) {
+// One shared browser instance per engine (chromium/edge share the Playwright
+// chromium type but keep separate instances so the Edge channel identity and
+// profiles stay independent). Firefox/WebKit never produce a browserCdp.
+async function getBrowser(name = 'chromium') {
+  if (PERSIST && withCdp(name)) {
     if (persistContext) return persistContext;
     persistContext = await chromium.launchPersistentContext(PROFILE_DIR, {
       channel: 'chromium',
@@ -64,25 +116,33 @@ async function getBrowser() {
     });
     return persistContext;
   }
-  if (browser) return browser;
-  if (launching) return launching;
-  launching = chromium
-    .launch({
-      channel: 'chromium',
-      headless: true,
-      args: LAUNCH_ARGS,
-    })
+  const existing = browsersByName.get(name);
+  if (existing && existing.isConnected()) return existing;
+  const pending = launchingKey === name ? launching : null;
+  if (pending) return pending;
+  launchingKey = name;
+  launching = BROWSER_ENGINES[name]()
+    .launch(browserLaunchOptions(name))
     .then(async (b) => {
-      browser = b;
-      browserCdp = await b.newBrowserCDPSession().catch(() => null);
-      b.on('disconnected', () => {
-        browser = null;
-        browserCdp = null;
-      });
+      browsersByName.set(name, b);
+      if (withCdp(name)) {
+        browser = b;
+        browserCdp = await b.newBrowserCDPSession().catch(() => null);
+        b.on('disconnected', () => {
+          if (browser === b) {
+            browser = null;
+            browserCdp = null;
+          }
+          browsersByName.delete(name);
+        });
+      } else {
+        b.on('disconnected', () => browsersByName.delete(name));
+      }
       return b;
     })
     .finally(() => {
       launching = null;
+      launchingKey = null;
     });
   return launching;
 }
@@ -130,13 +190,149 @@ class Device {
     this.kbDismissedSig = null;
     this.monitorTimer = null;
     this.browser = null;
+    this.browserName = 'chromium';
+    this.pollTimer = null;
+    this.pollBusy = false;
+    this.pollRepeat = 0;
+    this.pollLastTick = 0;
+    this.nativeCastActive = false;
+    this.screencastWake = null;
+    this.staggerRunning = false;
+    this.staggerSeq = 1;
+    this.staggerLastEmitted = 0;
+    this.staggerWorkers = [];
+    this.lastMouseX = -1;
+    this.lastMouseY = -1;
+    this.inputBusy = false;
+    this.coalescedMouse = null;
+    this.coalescedWheel = null;
   }
 
-  async open(url) {
-    const b = await getBrowser();
-    this.browser = PERSIST && persistContext ? persistContext.browser() : b;
+  // Chromium/Edge use the CDP screencast (25fps); Firefox/WebKit have no
+  // screencast API and stream through an adaptive page.screenshot() loop.
+  withCdp() {
+    return withCdp(this.browserName);
+  }
+
+  pollInterval() {
+    if (!this.isActive()) return POLL_FRAME_MS_IDLE;
+    if (this.pollRepeat >= POLL_IDLE_REPEAT_LIMIT) return POLL_FRAME_MS_IDLE;
+    // Active: no pacing floor — the burst pipeline self-throttles on CPU.
+    return POLL_ACTIVE_GAP;
+  }
+
+  pollEmit(buf) {
+    const dims = this.castDimensions();
+    if (buf.length < blankThreshold(dims.maxWidth, dims.maxHeight)) return;
+    const hash = frameHash(buf);
+    if (hash === this.lastHash) return;
+    this.lastHash = hash;
+    // Fresh content: leave the idle cadence immediately on the next tick.
+    this.pollRepeat = 0;
+    this.emitFrame(buf, false);
+    if (process.env.HIGEN_POLL_DEBUG && this.pollDbg) this.pollDbg.emit++;
+  }
+
+  // Overlapped screenshot pipeline (Dot 17): a new capture starts as soon as
+  // the previous one resolves instead of waiting a full interval — encode time
+  // (~100-150ms) no longer adds to the period, roughly doubling the fps.
+  startPolling() {
+    if (this.pollTimer || this.fallback || !this.hasVisibleClients()) return;
+    this.pollLastTick = 0;
+    this.pollRepeat = 0;
+    const tick = async () => {
+      this.pollTimer = null;
+      if (process.env.HIGEN_POLL_DEBUG) {
+        this.pollDbg = this.pollDbg || { total: 0, emit: 0, dur: 0, n: 0, ticks: 0, idleTicks: 0, early: 0, maxGap: 0 };
+        this.pollDbg.ticks++;
+        const now = Date.now();
+        if (this.lastTickAt) this.pollDbg.maxGap = Math.max(this.pollDbg.maxGap, now - this.lastTickAt);
+        this.lastTickAt = now;
+      }
+      if (!this.page || this.fallback || !this.hasVisibleClients()) {
+        if (process.env.HIGEN_POLL_DEBUG) this.pollDbg.early++;
+        return;
+      }
+      const started = Date.now();
+      if (!this.pollBusy) {
+        this.pollBusy = true;
+        try {
+          const active = this.isActive();
+          if (active && POLL_BURST > 1) {
+            // Active burst: overlapping captures hide the protocol round-trip
+            // (measured: Firefox 32ms -> 8ms per frame at depth 8). Frames are
+            // emitted in capture order so the stream never runs backwards.
+            const opts = {
+              type: 'jpeg',
+              quality: POLL_QUALITY_ACTIVE,
+              scale: this.spec.width > FRAME_MAX_WIDTH ? FRAME_MAX_WIDTH / this.spec.width : 'css',
+            };
+            const shots = [];
+            for (let i = 0; i < POLL_BURST; i++) {
+              shots.push(this.page.screenshot(opts).then((buf) => ({ seq: i, buf })).catch(() => null));
+            }
+            const done = (await Promise.all(shots)).filter(Boolean).sort((a, b) => a.seq - b.seq);
+            for (const { buf } of done) this.pollEmit(buf);
+            if (process.env.HIGEN_POLL_DEBUG) {
+              this.pollDbg = this.pollDbg || { total: 0, emit: 0, dur: 0, n: 0 };
+              this.pollDbg.total += done.length;
+              this.pollDbg.n++;
+              this.pollDbg.dur += Date.now() - started;
+            }
+          } else {
+            if (process.env.HIGEN_POLL_DEBUG) this.pollDbg.idleTicks++;
+            const buf = await this.page.screenshot({
+              type: 'jpeg',
+              quality: POLL_QUALITY_IDLE,
+              scale: this.spec.width > FRAME_MAX_WIDTH ? FRAME_MAX_WIDTH / this.spec.width : 'css',
+            });
+            const dims = this.castDimensions();
+            if (buf.length >= blankThreshold(dims.maxWidth, dims.maxHeight)) {
+              const hash = frameHash(buf);
+              if (hash === this.lastHash) {
+                this.pollRepeat++;
+              } else {
+                this.pollRepeat = 0;
+                this.lastHash = hash;
+                this.emitFrame(buf, false);
+              }
+            }
+          }
+        } catch {}
+        this.pollBusy = false;
+      }
+      // Encode time counts toward the frame budget: if a capture ate the whole
+      // interval, the next one starts immediately (back-to-back) instead of
+      // adding a pacing gap on top. While a burst is still in flight, back off
+      // briefly instead of spinning at 0ms.
+      if (this.pollBusy) {
+        this.pollTimer = setTimeout(tick, 15);
+        return;
+      }
+      const spent = Date.now() - started;
+      const gap = Math.max(0, this.pollInterval() - spent);
+      if (process.env.HIGEN_POLL_DEBUG && this.pollDbg) {
+        this.pollDbg.log = this.pollDbg.log || [];
+        this.pollDbg.log.push(`${this.isActive() ? 'A' : 'i'}${this.pollRepeat}+${spent}->${gap}`);
+        if (this.pollDbg.log.length > 24) this.pollDbg.log.shift();
+      }
+      this.pollTimer = setTimeout(tick, gap);
+    };
+    this.pollTimer = setTimeout(tick, 0);
+  }
+
+  stopPolling() {
+    clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+    this.pollRepeat = 0;
+  }
+
+  async open(url, browserName = 'chromium') {
+    this.browserName = BROWSER_ENGINES[browserName] ? browserName : 'chromium';
+    const b = await getBrowser(this.browserName);
+    this.browser = PERSIST && persistContext && this.withCdp() ? persistContext : b;
     const mobile = !!this.spec.isMobile;
-    if (PERSIST && persistContext) {
+    if (PERSIST && persistContext && this.withCdp()) {
       // Shared persistent profile: every panel is a page in one context, so
       // cookies and localStorage survive restarts (and are shared between
       // panels — log in once, every device sees the session).
@@ -148,7 +344,8 @@ class Device {
       this.context = await b.newContext({
         viewport: { width: this.spec.width, height: this.spec.height },
         deviceScaleFactor: 1,
-        isMobile: mobile,
+        // Firefox has no mobile emulation: passing isMobile there throws.
+        isMobile: mobile && this.browserName !== 'firefox' ? mobile : undefined,
         hasTouch: mobile,
         ignoreHTTPSErrors: true,
       });
@@ -163,16 +360,18 @@ class Device {
         }
       }
     });
-    this.cdp = await this.context.newCDPSession(this.page);
-    if (this.sharedProfile && mobile) {
+    this.cdp = this.withCdp() ? await this.context.newCDPSession(this.page) : null;
+    if (this.cdp && this.sharedProfile && mobile) {
       // A shared persistent context cannot set isMobile/hasTouch per page, so
       // touch emulation is applied through CDP for this page only.
       await this.cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }).catch(() => {});
     }
     await this.alignIdentity(this.browser);
-    await this.cdp.send('Performance.enable').catch(() => {});
-    await this.sampleMetrics();
-    this.cdp.on('Page.screencastFrame', (ev) => this.onCastFrame(ev));
+    if (this.cdp) {
+      await this.cdp.send('Performance.enable').catch(() => {});
+      await this.sampleMetrics();
+      this.cdp.on('Page.screencastFrame', (ev) => this.onCastFrame(ev));
+    }
     this.startMonitor();
     if (url) await this.navigate(url);
     return this.info();
@@ -399,8 +598,7 @@ class Device {
       await this.page.setViewportSize({ width: w, height: h });
       if (!this.fallback && this.hasVisibleClients()) {
         const mode = this.castMode || (this.isActive() ? 'active' : 'idle');
-        this.castMode = null;
-        await this.cdp?.send('Page.stopScreencast').catch(() => {});
+        await this.stopCast();
         await this.startCast(mode);
         await this.captureOnce(mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED);
       }
@@ -477,8 +675,7 @@ class Device {
         // Emit one full-size frame BEFORE tearing the cast down, so the UI never
         // sits on a stale reduced-height frame during the transition.
         await this.captureOnce(mode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED);
-        this.castMode = null;
-        await this.cdp?.send('Page.stopScreencast').catch(() => {});
+        await this.stopCast();
         await this.startCast(mode);
       }
     } catch {}
@@ -543,10 +740,144 @@ class Device {
       message: 'Screencast returned blank frames; using screenshot fallback.',
     });
     this.stopCast();
-    this.startCapture();
+    this.stopPolling();
+    this.stopStaggered();
+    if (this.withCdp()) this.startCapture();
+    else this.startPolling();
+  }
+
+  wakeScreencast() {
+    const wake = this.screencastWake;
+    if (wake) {
+      this.screencastWake = null;
+      wake();
+    }
+  }
+
+  waitScreencastAck(ms) {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        if (this.screencastWake === finish) this.screencastWake = null;
+        resolve();
+      };
+      const t = setTimeout(finish, ms);
+      this.screencastWake = finish;
+    });
+  }
+
+  async onNativeCastFrame(buf) {
+    if (!this.nativeCastActive || !this.hasVisibleClients() || this.fallback) return;
+    this.lastCastAt = Date.now();
+    const castDims = this.castDimensions();
+    if (buf.length < blankThreshold(castDims.maxWidth, castDims.maxHeight)) {
+      this.blankStreak++;
+      if (this.blankStreak >= BLANK_STREAK_LIMIT) this.enableFallback();
+      return;
+    }
+    this.blankStreak = 0;
+
+    if (!this.isActive()) {
+      const elapsed = Date.now() - this.lastEmitAt;
+      if (elapsed < IDLE_FRAME_MS) {
+        await this.waitScreencastAck(IDLE_FRAME_MS - elapsed);
+        if (!this.nativeCastActive || !this.hasVisibleClients() || this.fallback) return;
+      }
+    }
+    this.emitFrame(buf, true);
+  }
+
+  async startNativeScreencast(mode = this.isActive() ? 'active' : 'idle') {
+    if (!this.page || this.fallback || !this.hasVisibleClients()) return;
+    if (this.nativeCastActive) {
+      this.castMode = mode;
+      return;
+    }
+    if (this.startingCast === 'native') return;
+    this.startingCast = 'native';
+    const { maxWidth, maxHeight } = this.castDimensions();
+    try {
+      this.nativeCastActive = true;
+      await this.page.screencast.start({
+        size: { width: maxWidth, height: maxHeight },
+        quality: 68,
+        onFrame: ({ data }) => this.onNativeCastFrame(data),
+      });
+      this.castMode = mode;
+      this.lastCastAt = Date.now();
+    } catch (err) {
+      this.nativeCastActive = false;
+      this.castMode = null;
+      console.warn('[higen] native screencast error', this.deviceId, err?.message || err);
+    } finally {
+      this.startingCast = null;
+    }
+  }
+
+  async stopNativeScreencast() {
+    this.nativeCastActive = false;
+    this.wakeScreencast();
+    if (this.page?.screencast) {
+      await this.page.screencast.stop().catch(() => {});
+    }
+  }
+
+  startStaggered() {
+    if (this.staggerRunning || !this.page || this.fallback || !this.hasVisibleClients()) return;
+    this.staggerRunning = true;
+    const opts = {
+      type: 'jpeg',
+      quality: POLL_QUALITY_ACTIVE,
+      scale: this.spec.width > FRAME_MAX_WIDTH ? FRAME_MAX_WIDTH / this.spec.width : 'css',
+    };
+    const runWorker = async (delayMs) => {
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      while (this.staggerRunning && this.page && !this.fallback && this.hasVisibleClients()) {
+        const seq = this.staggerSeq++;
+        const started = Date.now();
+        try {
+          const buf = await this.page.screenshot(opts);
+          if (this.staggerRunning && seq > this.staggerLastEmitted && !this.fallback && this.hasVisibleClients()) {
+            const dims = this.castDimensions();
+            if (buf.length >= blankThreshold(dims.maxWidth, dims.maxHeight)) {
+              this.staggerLastEmitted = seq;
+              this.lastCastAt = Date.now();
+              this.emitFrame(buf, true);
+            }
+          }
+        } catch {}
+        const spent = Date.now() - started;
+        const targetPeriod = STAGGER_DEPTH * STAGGER_STEP_MS;
+        if (spent < targetPeriod && this.staggerRunning) {
+          await new Promise((r) => setTimeout(r, Math.min(STAGGER_STEP_MS, targetPeriod - spent)));
+        }
+      }
+    };
+    this.staggerWorkers = Array.from({ length: STAGGER_DEPTH }, (_, i) => runWorker(i * STAGGER_STEP_MS));
+  }
+
+  stopStaggered() {
+    this.staggerRunning = false;
+    this.staggerWorkers = [];
   }
 
   async startCast(mode = this.isActive() ? 'active' : 'idle') {
+    if (!this.withCdp()) {
+      if (mode === 'active') {
+        if (this.castMode === 'active' && this.staggerRunning) return;
+        this.castMode = 'active';
+        await this.stopNativeScreencast();
+        this.startStaggered();
+      } else {
+        this.stopStaggered();
+        await this.startNativeScreencast('idle');
+      }
+      return;
+    }
     if (!this.cdp || this.fallback || !this.hasVisibleClients()) return;
     if (this.castMode === mode || this.startingCast === mode) return;
     this.startingCast = mode;
@@ -578,6 +909,11 @@ class Device {
 
   async stopCast() {
     this.castMode = null;
+    if (!this.withCdp()) {
+      this.stopStaggered();
+      await this.stopNativeScreencast();
+      return;
+    }
     if (!this.cdp) return;
     try {
       await this.cdp.send('Page.stopScreencast');
@@ -628,12 +964,16 @@ class Device {
     if (!this.hasVisibleClients()) return;
     await this.startCast(this.isActive() ? 'active' : 'idle');
     if (this.castMode === null) {
-      this.startCapture();
+      if (this.withCdp()) this.startCapture();
+      else {
+        await this.captureOnce(QUALITY_SETTLED);
+        this.startPolling();
+      }
       return;
     }
-    // Static pages do not repaint after load; capture a single initial frame if CDP has not emitted one yet.
+    // Static pages do not repaint after load; capture a single initial frame if screencast has not emitted one yet.
     this.initialFrameTimer = setTimeout(() => {
-      if (this.lastCastAt === 0 && !this.fallback && this.hasVisibleClients()) {
+      if (this.lastEmitAt === 0 && !this.fallback && this.hasVisibleClients()) {
         this.captureOnce(QUALITY_SETTLED);
       }
     }, 250);
@@ -647,6 +987,7 @@ class Device {
     this.settleTimer = null;
     this.flushTimer = null;
     this.pendingFrame = null;
+    this.stopPolling();
     await this.stopCast();
     this.stopCapture();
   }
@@ -670,7 +1011,7 @@ class Device {
       await this.startCast('idle');
       if (this.lastEmitQuality !== QUALITY_SETTLED) {
         this.lastHash = 0;
-        await this.captureOnce(QUALITY_SETTLED);
+        await this.captureOnce(this.withCdp() ? QUALITY_SETTLED : QUALITY_CRISP);
       }
     }, ACTIVE_WINDOW_MS + 150);
   }
@@ -721,17 +1062,22 @@ class Device {
     this.broadcast({ type: 'meta', url, loading: true, paused: false });
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      // First paint as soon as the DOM is ready — do not wait for the full
+      // 'load' event (images/fonts) before the stream starts.
+      this.broadcast({ type: 'meta', url: this.page.url(), loading: false, paused: false });
+      this.beginStreaming().catch(() => {});
       await this.page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
     } catch (err) {
       this.broadcast({ type: 'error', message: String(err.message || err).slice(0, 300) });
+      this.broadcast({ type: 'meta', url: this.page.url(), loading: false, paused: false });
+      await this.beginStreaming().catch(() => {});
     }
-    this.broadcast({ type: 'meta', url: this.page.url(), loading: false, paused: false });
-    await this.beginStreaming();
   }
 
   async input(ev) {
     if (!this.page) return;
     this.lastInputAt = Date.now();
+    this.wakeScreencast();
     if (!this.fallback && this.hasVisibleClients() && this.castMode !== 'active') {
       this.startCast('active').catch(() => {});
     }
@@ -740,9 +1086,27 @@ class Device {
     const { w: vw, h: vh } = this.viewportSize();
     const px = typeof ev.rx === 'number' ? Math.max(0, Math.min(vw, Math.round(ev.rx * vw))) : ev.x;
     const py = typeof ev.ry === 'number' ? Math.max(0, Math.min(vh, Math.round(ev.ry * vh))) : ev.y;
+    if (this.inputBusy && (ev.kind === 'mouse' || ev.kind === 'wheel')) {
+      if (ev.kind === 'mouse') {
+        this.coalescedMouse = { kind: 'mouse', x: px, y: py, button: ev.button, buttons: ev.buttons };
+      } else {
+        const prev = this.coalescedWheel;
+        this.coalescedWheel = {
+          kind: 'wheel',
+          x: px,
+          y: py,
+          dx: (prev ? prev.dx : 0) + (ev.dx || 0),
+          dy: (prev ? prev.dy : 0) + (ev.dy || 0),
+        };
+      }
+      return;
+    }
+    this.inputBusy = true;
     try {
       switch (ev.kind) {
         case 'mouse':
+          this.lastMouseX = px;
+          this.lastMouseY = py;
           if (this.cdp) {
             // buttons must travel with the move: during a drag-selection the
             // button is held, and without it Chromium sees a hover-move and
@@ -760,11 +1124,19 @@ class Device {
           }
           break;
         case 'down':
-          await p.mouse.move(px, py);
+          if (px !== this.lastMouseX || py !== this.lastMouseY) {
+            this.lastMouseX = px;
+            this.lastMouseY = py;
+            await p.mouse.move(px, py);
+          }
           await p.mouse.down({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
           break;
         case 'up':
-          await p.mouse.move(px, py);
+          if (px !== this.lastMouseX || py !== this.lastMouseY) {
+            this.lastMouseX = px;
+            this.lastMouseY = py;
+            await p.mouse.move(px, py);
+          }
           await p.mouse.up({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
           break;
         case 'wheel':
@@ -776,8 +1148,33 @@ class Device {
               deltaX: ev.dx || 0,
               deltaY: ev.dy || 0,
             });
+          } else if (this.browserName === 'webkit') {
+            // Playwright's WebKit does not implement page.mouse.wheel: scroll
+            // the nearest scrollable ancestor at (px, py) or the document.
+            await p.evaluate(
+              ([x, y, dx, dy]) => {
+                let el = document.elementFromPoint(x, y);
+                while (el && el !== document.documentElement) {
+                  const st = getComputedStyle(el);
+                  const canY = dy !== 0 && el.scrollHeight > el.clientHeight && (st.overflowY === 'auto' || st.overflowY === 'scroll');
+                  const canX = dx !== 0 && el.scrollWidth > el.clientWidth && (st.overflowX === 'auto' || st.overflowX === 'scroll');
+                  if (canY || canX) {
+                    el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                    return;
+                  }
+                  el = el.parentElement;
+                }
+                const root = document.scrollingElement || document.documentElement;
+                root.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+              },
+              [px, py, ev.dx || 0, ev.dy || 0],
+            );
           } else {
-            await p.mouse.move(px, py);
+            if (px !== this.lastMouseX || py !== this.lastMouseY) {
+              this.lastMouseX = px;
+              this.lastMouseY = py;
+              await p.mouse.move(px, py);
+            }
             await p.mouse.wheel(ev.dx || 0, ev.dy || 0);
           }
           break;
@@ -798,7 +1195,15 @@ class Device {
           break;
       }
     } catch (err) {
-      this.broadcast({ type: 'error', message: String(err.message || err).slice(0, 200) });
+      // Input failures (e.g. a transient evaluate error during a scroll burst)
+      // must never flip the panel into its red error state — surface as toast.
+      this.broadcast({ type: 'warning', message: String(err.message || err).slice(0, 200) });
+    } finally {
+      this.inputBusy = false;
+      const next = this.coalescedWheel || this.coalescedMouse;
+      if (this.coalescedWheel) this.coalescedWheel = null;
+      else if (this.coalescedMouse) this.coalescedMouse = null;
+      if (next) void this.input(next);
     }
   }
 
@@ -842,7 +1247,7 @@ class Device {
   }
 
   info() {
-    return { deviceId: this.deviceId, width: this.spec.width, height: this.spec.height, url: this.url };
+    return { deviceId: this.deviceId, width: this.spec.width, height: this.spec.height, url: this.url, browser: this.browserName };
   }
 
   async close() {
@@ -1019,6 +1424,7 @@ const server = http.createServer(async (req, res) => {
           framesSent: dev.framesSent,
           mode: dev.fallback ? 'fallback' : dev.isActive() ? 'active' : 'idle',
           paused: !dev.hasVisibleClients(),
+          ...(process.env.HIGEN_POLL_DEBUG && dev.pollDbg ? { pollDbg: dev.pollDbg } : {}),
         });
       }
       let browserCpuSec = 0;
@@ -1031,7 +1437,9 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const nodeRssMb = Math.round((process.memoryUsage().rss / 1048576) * 10) / 10;
-      return json(res, 200, { ok: true, nodeRssMb, browserProcesses, browserCpuSec, devices: deviceStats });
+      const loop = { meanMs: Math.round(loopDelay.mean / 1e6), maxMs: Math.round(loopDelay.max / 1e6) };
+      loopDelay.reset();
+      return json(res, 200, { ok: true, nodeRssMb, browserProcesses, browserCpuSec, loop, devices: deviceStats });
     }
     if (url.pathname === '/api/normalize') {
       const body = await readBody(req);
@@ -1077,7 +1485,7 @@ const server = http.createServer(async (req, res) => {
       const target = normalizeUrl(body.url);
       const dev = new Device(body.sessionId, body.deviceId, body.spec);
       devices.set(key, dev);
-      const info = await dev.open(target);
+      const info = await dev.open(target, body.browser || (body.spec && body.spec.browser) || 'chromium');
       return json(res, 200, { ok: true, ...info });
     }
     if (url.pathname === '/api/device') {
@@ -1182,6 +1590,7 @@ server.on('upgrade', (req, socket, head) => {
       isMobile: url.searchParams.get('mobile') === '1',
       kbHeight: Number(url.searchParams.get('kb') || 0),
     };
+    const browserName = url.searchParams.get('browser') || 'chromium';
     const key = deviceKey(sessionId, deviceId);
     const socket = req.socket;
     socket.setNoDelay(true);
@@ -1191,7 +1600,7 @@ server.on('upgrade', (req, socket, head) => {
       if (!dev) {
         dev = new Device(sessionId, deviceId, spec);
         devices.set(key, dev);
-        await dev.open(null);
+        await dev.open(null, browserName);
       }
       dev.clients.add(ws);
       dev.clientVisibility.set(ws, true);
@@ -1249,6 +1658,7 @@ const shutdown = async () => {
   for (const dev of devices.values()) await dev.close().catch(() => {});
   devices.clear();
   if (browser) await browser.close().catch(() => {});
+  for (const b of browsersByName.values()) await b.close().catch(() => {});
   process.exit(0);
 };
 
@@ -1257,4 +1667,7 @@ process.on('unhandledRejection', (err) => console.error('[higen] unhandled', err
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[higen] control server on http://127.0.0.1:${PORT}`);
+  // Pre-launch the default engine so the first panel opens without paying the
+  // browser cold-start (~1-2s). Other engines launch lazily on first use.
+  getBrowser('chromium').catch((err) => console.warn('[higen] prelaunch failed', err?.message || err));
 });

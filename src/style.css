@@ -1107,6 +1107,12 @@ body {
   color: var(--hi-text);
 }
 
+.device-options-hint {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--hi-text-faint);
+}
+
 .rotate-toggle.active {
   color: var(--hi-accent) !important;
 }

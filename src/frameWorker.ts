@@ -40,6 +40,15 @@ async function decodeAndTransfer(deviceId: string, buffer: ArrayBuffer) {
       const target = targets.get(deviceId);
       const tw = target ? target.w : decoded.width;
       const th = target ? target.h : decoded.height;
+      // Fast path: when decoded size already matches target, transfer the
+      // ImageBitmap directly without an extra OffscreenCanvas 2D blit.
+      if (decoded.width === tw && decoded.height === th) {
+        (self as unknown as Worker).postMessage(
+          { type: 'bitmap', deviceId, bitmap: decoded, width: tw, height: th },
+          [decoded],
+        );
+        return;
+      }
       let surface = surfaces.get(deviceId);
       if (!surface) {
         const canvas = new OffscreenCanvas(tw, th);

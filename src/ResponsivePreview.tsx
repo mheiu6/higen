@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEVICE_GROUPS, DEVICE_PRESETS, findDevice, isCustomDevice, makeCustomDevice } from './devices';
-import type { DevicePreset } from './devices';
+import { BROWSERS, DEVICE_GROUPS, DEVICE_PRESETS, browsersFor, findDevice, isCustomDevice, makeCustomDevice } from './devices';
+import type { Browser, DevicePreset } from './devices';
 import { LANGS, WSDICTS, setLang, useLang } from './i18n';
 import { VirtualKeyboard } from './VirtualKeyboard';
 import {
@@ -166,6 +166,31 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     return saved === 'row' || saved === 'grid' ? saved : 'wrap';
   });
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Per-device browser engine (Dot 16). Persisted; defaults to Chromium.
+  const [browserFor, setBrowserFor] = useState<Record<string, Browser>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-browsers') || '{}');
+      return typeof saved === 'object' && saved ? saved : {};
+    } catch {
+      return {};
+    }
+  });
+  const browserOf = (id: string): Browser => browserFor[id] || 'chromium';
+  const browserRef = useRef(browserFor);
+  browserRef.current = browserFor;
+  const setDeviceBrowser = (id: string, next: Browser) => {
+    setBrowserFor((prev) => {
+      const map = { ...prev, [id]: next };
+      localStorage.setItem('higen-browsers', JSON.stringify(map));
+      return map;
+    });
+    // A browser change needs a brand-new backend device: the engine is chosen
+    // at open time, so tear the old one down and reconnect.
+    cleanupDeviceClient(id);
+    const url = activeUrlRef.current;
+    const device = devicesRef.current.find((d) => d.id === id);
+    if (url && device) setTimeout(() => connect(device, url), 0);
+  };
   const [measureOn, setMeasureOn] = useState(false);
   const [mediaOn, setMediaOn] = useState(false);
   const [measureBoxes, setMeasureBoxes] = useState<Record<string, { x: number; y: number; w: number; h: number; label: string } | null>>({});
@@ -515,10 +540,72 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     [patchState],
   );
 
-  const sendEvent = useCallback((deviceId: string, event: Record<string, unknown>) => {
-    const ws = socketsRef.current[deviceId];
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event }));
+  const queuedMouseRef = useRef<Record<string, Record<string, unknown>>>({});
+  const queuedWheelRef = useRef<Record<string, { x: number; y: number; dx: number; dy: number }>>({});
+  const inputRafRef = useRef<number>(0);
+
+  const flushQueuedInputs = useCallback(() => {
+    inputRafRef.current = 0;
+    const mice = queuedMouseRef.current;
+    const wheels = queuedWheelRef.current;
+    queuedMouseRef.current = {};
+    queuedWheelRef.current = {};
+    for (const [deviceId, ev] of Object.entries(mice)) {
+      const ws = socketsRef.current[deviceId];
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event: ev }));
+    }
+    for (const [deviceId, w] of Object.entries(wheels)) {
+      if (w.dx === 0 && w.dy === 0) continue;
+      const ws = socketsRef.current[deviceId];
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', event: { kind: 'wheel', x: w.x, y: w.y, dx: w.dx, dy: w.dy } }));
+      }
+    }
   }, []);
+
+  const sendEvent = useCallback(
+    (deviceId: string, event: Record<string, unknown>) => {
+      const kind = event.kind;
+      if (kind === 'mouse') {
+        queuedMouseRef.current[deviceId] = event;
+        if (!inputRafRef.current) inputRafRef.current = requestAnimationFrame(flushQueuedInputs);
+        return;
+      }
+      if (kind === 'wheel') {
+        const prev = queuedWheelRef.current[deviceId];
+        const dx = (prev ? prev.dx : 0) + Number(event.dx || 0);
+        const dy = (prev ? prev.dy : 0) + Number(event.dy || 0);
+        queuedWheelRef.current[deviceId] = { x: Number(event.x || 0), y: Number(event.y || 0), dx, dy };
+        if (!inputRafRef.current) inputRafRef.current = requestAnimationFrame(flushQueuedInputs);
+        return;
+      }
+      // Flush any pending move/wheel for this device before discrete click/key events.
+      const pendingMouse = queuedMouseRef.current[deviceId];
+      if (pendingMouse) {
+        delete queuedMouseRef.current[deviceId];
+        const ws = socketsRef.current[deviceId];
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event: pendingMouse }));
+      }
+      const pendingWheel = queuedWheelRef.current[deviceId];
+      if (pendingWheel) {
+        delete queuedWheelRef.current[deviceId];
+        if (pendingWheel.dx !== 0 || pendingWheel.dy !== 0) {
+          const ws = socketsRef.current[deviceId];
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'input',
+                event: { kind: 'wheel', x: pendingWheel.x, y: pendingWheel.y, dx: pendingWheel.dx, dy: pendingWheel.dy },
+              }),
+            );
+          }
+        }
+      }
+      const ws = socketsRef.current[deviceId];
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event }));
+    },
+    [flushQueuedInputs],
+  );
 
   const sendControl = useCallback((deviceId: string, msg: Record<string, unknown>) => {
     const ws = socketsRef.current[deviceId];
@@ -929,6 +1016,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           dpr: String(device.dpr),
           mobile: device.type === 'mobile' ? '1' : '0',
           kb: String(device.keyboardHeight),
+          browser: browserRef.current[device.id] || 'chromium',
         });
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
@@ -1013,12 +1101,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           errorTimersRef.current[device.id] = null;
           const st = statesRef.current[device.id] || initialDeviceState;
           if (!st.streaming) {
-            patchState(device.id, { connecting: false, error: 'Backend unreachable. Is `npm run dev` running?' });
+            patchState(device.id, { connecting: false, error: t.backendError });
           }
         }, 25000);
       };
     },
-    [paintFrameFallback, patchState, showToast, fetchMedia],
+    [paintFrameFallback, patchState, showToast, fetchMedia, t],
   );
 
   const loadAll = useCallback(
@@ -1794,6 +1882,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     {eff.width}x{eff.height}
                     {state.rotated ? ' (rotated)' : ''}
                   </span>
+                  <span className="dimensions"> | {BROWSERS.find((x) => x.id === browserOf(device.id))?.label || 'Chromium'}</span>
                   {state.title ? <span className="dimensions"> | {state.title}</span> : null}
                 </span>
                 <div className="device-actions">
@@ -1816,6 +1905,27 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     </button>
                     {menuFor === device.id && (
                       <div className="device-options">
+                        <div className="device-options-group">
+                          <span>{t.browser}</span>
+                          <div className="device-options-row">
+                            {browsersFor(device.family).map((b) => (
+                              <button
+                                key={b}
+                                type="button"
+                                className={browserOf(device.id) === b ? 'active' : ''}
+                                onClick={() => {
+                                  setMenuFor(null);
+                                  setDeviceBrowser(device.id, b);
+                                }}
+                              >
+                                {BROWSERS.find((x) => x.id === b)?.label || b}
+                              </button>
+                            ))}
+                          </div>
+                          {browserOf(device.id) === 'firefox' && device.type === 'mobile' && (
+                            <span className="device-options-hint">{t.browserFirefoxHint}</span>
+                          )}
+                        </div>
                         <div className="device-options-group">
                           <span>{t.colorScheme}</span>
                           <div className="device-options-row">

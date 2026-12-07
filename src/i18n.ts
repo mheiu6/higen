@@ -524,6 +524,9 @@ interface WDict {
   dtCopyCss: string;
   dtCopied: string;
   dtLost: string;
+  browser: string;
+  browserFirefoxHint: string;
+  backendError: string;
 }
 
 const wen: WDict = {
@@ -572,6 +575,9 @@ const wen: WDict = {
   dtLost: 'element lost (page changed?)',
   kbdMixed: 'Mixed',
   deleteCustom: 'Delete custom device',
+  browser: 'Browser',
+  browserFirefoxHint: 'Firefox has no mobile emulation: touch/isMobile are off.',
+  backendError: 'Error occurred, make sure backend is running',
 };
 
 const wvi: WDict = {
@@ -620,6 +626,9 @@ const wvi: WDict = {
   dtLost: 'mất phần tử (trang đã đổi?)',
   kbdMixed: 'Không đồng nhất',
   deleteCustom: 'Xoá thiết bị tuỳ chỉnh',
+  browser: 'Trình duyệt',
+  browserFirefoxHint: 'Firefox không có giả lập di động: tắt cảm ứng/isMobile.',
+  backendError: 'Đã xảy ra lỗi, hãy chắc chắn backend đang chạy',
 };
 
 const wde: WDict = {
@@ -668,6 +677,9 @@ const wde: WDict = {
   dtLost: 'Element verloren (Seite geändert?)',
   kbdMixed: 'Gemischt',
   deleteCustom: 'Eigenes Gerät löschen',
+  browser: 'Browser',
+  browserFirefoxHint: 'Firefox hat keine Mobile-Emulation: Touch/isMobile sind aus.',
+  backendError: 'Fehler aufgetreten, bitte sicherstellen, dass das Backend läuft',
 };
 
 const wzh: WDict = {
@@ -716,6 +728,9 @@ const wzh: WDict = {
   dtLost: '元素丢失（页面已变化？）',
   kbdMixed: '不一致',
   deleteCustom: '删除自定义设备',
+  browser: '浏览器',
+  browserFirefoxHint: 'Firefox 不支持移动端模拟：触摸/isMobile 已关闭。',
+  backendError: '发生错误，请确认后端正在运行',
 };
 
 export const WSDICTS: Record<Lang, WDict> = { en: wen, vi: wvi, de: wde, zh: wzh };

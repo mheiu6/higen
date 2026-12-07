@@ -273,3 +273,73 @@ D:\C\higen\
 - **Cải thiện kèm:** nhãn thiết bị (`device-label`) đưa ra khỏi `.frame-scaler` thành con trực tiếp của `.device-frame` — cỡ chữ cố định, không bị thu nhỏ theo scale (trước đây chữ nhãn tí xíu khi panel bị fit). Chiều cao khung = `scalerH * zoom + labelH` (+margin-bottom của nhãn), đo bằng ResizeObserver giữ nguyên cơ chế cũ.
 - **Không đổi:** server, pipeline stream, sync, live edit.
 - **Kiểm chứng e2e (1000×800, 3 thiết bị iPhone/iPad/MacBook, cả 3 mode):** 0 overlaps, nhãn nằm gọn trong khung (`labelsOK`), canvas nằm gọn trong khung cả 2 chiều (`canvasesOK`), toolbar không tràn (`toolbarOK`); `npx tsc -b` sạch, lint 0 lỗi, `npm run build` OK. Screenshot xác nhận Grid 2 cột đều, iPad fit cột, nhãn đầy đủ.
+
+## 21. ĐỢT 16: MULTI-BROWSER (CHROMIUM / EDGE / FIREFOX / WEBKIT)
+
+**Đã hoàn thành.** Higen không còn test riêng trên Chromium: mỗi panel chọn được engine, lọc theo family thiết bị.
+
+### Thoả thuận (/grill-me)
+- 4 browser: Chromium, Edge (channel `msedge`, không tải thêm), Firefox, WebKit (Safari). Không Opera.
+- Chromium/Edge giữ nguyên pipeline CDP 25fps. Firefox/WebKit không có CDP screencast → screenshot polling thích ứng: ~12fps active / ~2fps idle, JPEG 75. Giới hạn vật lý thực tế đo được: ~6-7fps khi cuộn liên tục trên Firefox.
+- Lọc theo family: iPhone/iPad → cả 4 (WebKit dành cho Safari trên Apple); Android/Desktop → Chromium, Edge, Firefox.
+- Firefox không hỗ trợ isMobile → chỉ viewport + hasTouch, có hint trong menu.
+- `npm run setup` cài thêm `firefox webkit` (~175MB).
+
+### Thay đổi
+- `src/devices.ts`: type `Browser`, `BROWSERS`, `browsersFor(family)`.
+- `server/index.mjs`:
+  - Multi-engine: `getBrowser(name)` giữ một instance browser per engine (browsersByName), Edge = chromium channel msedge.
+  - `Device.browserName`; `withCdp()` (đổi tên từ useCdp để tránh lint rule react-hooks).
+  - Firefox/WebKit: `startPolling()/stopPolling()` — vòng lặp screenshot thích ứng, dedupe crc32, blank-threshold, tự hạ về idle cadence sau 4 frame giống nhau.
+  - Guard các tính năng chỉ-CDP: touch emulation (PERSIST), Performance metrics, network emulation, screencast, fallback path.
+  - isMobile bỏ qua trên Firefox (Playwright sẽ throw).
+  - Input đã cross-browser sẵn (page.mouse/keyboard) qua nhánh `if (this.cdp) ... else ...` có trước.
+  - WS nhận param `browser`; `/api/device/open` nhận `body.browser`; `info()` trả về browser.
+- `src/ResponsivePreview.tsx`: state `higen-browsers` per device (localStorage), gửi `browser` trong WS params, dropdown Browser trong menu ⋯ (chỉ hiện browser hợp lệ cho family), hint Firefox mobile, nhãn tên browser trên device-label. Đổi browser = teardown device + reconnect.
+- `src/i18n.ts`: `browser`, `browserFirefoxHint` (en/vi/de/zh).
+- `src/style.css`: `.device-options-hint`.
+- `package.json`: `setup` cài cả 3 engine.
+
+### Kiểm chứng
+- WS probe: chromium/firefox/webkit/edge đều ready + nhận frame binary.
+- Firefox scroll test: 32 frame / 5s (~6.4fps) — giới hạn screenshot pipeline, chấp nhận.
+- `node --check`, `tsc -b`, `oxlint` (0 error), `npm run build` OK.
+
+## 22. ĐỢT 17: FIX TOUCHPAD WEBKIT + PHÁ TRẦN FPS FIREFOX/WEBKIT
+
+**Đã hoàn thành.**
+
+### Thay đổi (server/index.mjs)
+- **Scroll touchpad trên WebKit**: Playwright WebKit không hỗ trợ `page.mouse.wheel` → wheel giờ dispatch bằng `window.scrollBy` trong trang (kiểm chứng scrollY=1985 sau 10 lần cuộn). Firefox giữ mouse.wheel, Chromium/Edge giữ CDP.
+- **Chữ đỏ trong panel**: lỗi input (throw trong lúc cuộn) đổi từ `type:'error'` (đặt state.error màu đỏ) sang `type:'warning'` (toast) — panel không bao giờ kẹt trạng thái lỗi vì một gesture.
+- **Phá trần FPS non-Chromium**:
+  - Vòng polling chạy back-to-back: thời gian encode tính vào frame budget, hết interval là chụp tiếp ngay.
+  - Burst 4 screenshot chồng song song khi active (đo micro-benchmark: Firefox 32ms → 8ms/frame ở depth 4); frame phát theo thứ tự chụp để stream không chạy ngược.
+  - Trần pacing nâng 12 → 25fps.
+- Kết quả đo (median delta giữa các frame khi cuộn 50px/50ms): Firefox 49ms (~20fps), WebKit 48ms (~20fps), Edge (CDP) 62ms (~16-20fps) — 3 engine ngang nhau, giữ nguyên JPEG quality 75 (sắc nét theo thoả thuận Đợt 16).
+
+### Kiểm chứng
+- WS probe: firefox/webkit/edge đều stream, không lỗi.
+- `node --check`, `npm run build`, `oxlint` (0 error) OK. Server đang chạy bản mới.
+
+## 23. ĐỢT 18: PHÁ TRẦN FPS (FIX REGRESSION) + LỖI BACKEND KHÔNG CÒN CHỮ ĐỎ + TỐI ƯU LOAD
+
+**Đã hoàn thành.**
+
+### Bug nghiêm trọng tìm ra (regression Đợt 16)
+`pollRepeat` tích lũy trong pha idle không bao giờ được reset khi chuyển sang active → `pollInterval()` trả 500ms kể cả khi người dùng đang tương tác → Firefox/WebKit chỉ ~2-4fps sau khi đã idle một lần. Debug bằng `HIGEN_POLL_DEBUG` (log pacing + event-loop delay monitor trong /api/stats). Fix: `pollEmit()` reset `pollRepeat = 0` khi có frame mới.
+
+### FPS
+- Burst 4 screenshot chồng song song + pacing 40ms. Đo cuối (medianΔ khi cuộn 50ms/lần): Firefox 49ms (~20fps), WebKit 48ms (~20fps), Chromium/Edge (CDP) 63ms (~16-20fps) — 3 engine ngang nhau.
+- Đã thử gap 20ms và burst 8: KHÔNG nhanh hơn (trần thật là pipeline screenshot ~50-60ms/frame khi có input xen kẽ qua Juggler), chỉ tốn CPU thêm → giữ burst 4 + gap 40.
+- First frame sau open: WebKit 30ms, Firefox 240ms, Chromium 361ms.
+
+### Load nhanh hơn khi mở trang
+- `navigate()`: stream bắt đầu ngay sau `domcontentloaded`, không chờ `load` (ảnh/font) — first paint sớm hơn đáng kể trên trang nặng.
+- Prelaunch Chromium lúc server start (không trả giá cold-start ~1-2s cho panel đầu); Firefox/WebKit vẫn lazy.
+
+### Lỗi backend không còn chữ đỏ
+- Message 25s "Backend unreachable..." thay bằng i18n `backendError` = "Error occurred, make sure backend is running" (en/vi/de/zh). Trong lúc chờ vẫn spinner loading như panel đang load. Lỗi input đã chuyển sang toast từ Đợt 17 nên panel không bao giờ kẹt chữ đỏ.
+
+### Kiểm chứng
+- WS probe cả 3 engine + scrollY test, `node --check`, `npm run build`, `oxlint` (0 error). Server đang chạy bản mới.
