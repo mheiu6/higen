@@ -99,6 +99,23 @@ type CanvasRenderer =
   | { kind: 'bitmap'; ctx: ImageBitmapRenderingContext }
   | { kind: '2d'; ctx: CanvasRenderingContext2D };
 
+// Frame-pipeline instrumentation (Dot 20, step 4): collects WS-arrival and
+// draw timestamps per device for end-to-end lag analysis. Enabled only when
+// localStorage 'higen-perf' is '1'; zero cost otherwise.
+const PERF_ON = typeof localStorage !== 'undefined' && localStorage.getItem('higen-perf') === '1';
+type PerfEntry = { arr: number[]; draw: number[] };
+const perfTap: Record<string, PerfEntry> | null = PERF_ON
+  ? ((globalThis as unknown as { __higenPerfTap?: Record<string, PerfEntry> }).__higenPerfTap ??=
+      {})
+  : null;
+const perfPush = (deviceId: string, kind: keyof PerfEntry) => {
+  if (!perfTap) return;
+  const entry = (perfTap[deviceId] ??= { arr: [], draw: [] });
+  const list = entry[kind];
+  list.push(performance.now());
+  if (list.length > 1200) list.shift();
+};
+
 export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const lang = useLang();
   const t = WSDICTS[lang];
@@ -388,6 +405,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       ev: MessageEvent<{ type: string; deviceId: string; bitmap: ImageBitmap; width: number; height: number }>,
     ) => {
       if (ev.data?.type === 'bitmap') {
+        perfPush(ev.data.deviceId, 'draw');
         drawBitmapToCanvas(ev.data.deviceId, ev.data.bitmap, ev.data.width, ev.data.height);
       }
     };
@@ -1014,6 +1032,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           width: String(device.width),
           height: String(device.height),
           dpr: String(device.dpr),
+          family: device.family,
           mobile: device.type === 'mobile' ? '1' : '0',
           kb: String(device.keyboardHeight),
           browser: browserRef.current[device.id] || 'chromium',
@@ -1042,6 +1061,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
 
       ws.onmessage = (ev) => {
         if (typeof ev.data !== 'string') {
+          perfPush(device.id, 'arr');
           const buf = ev.data as ArrayBuffer;
           if (workerRef.current) {
             workerRef.current.postMessage({ type: 'frame', deviceId: device.id, buffer: buf }, [buf]);

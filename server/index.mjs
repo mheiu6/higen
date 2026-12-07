@@ -37,7 +37,7 @@ loopDelay.enable();
 // keeps frames small enough to stay near the Chromium pipeline's latency.
 
 const POLL_FPS_IDLE = 2;const POLL_BURST = 4; // concurrent screenshots per active tick (overlapped encode)
-const POLL_ACTIVE_GAP = 40; // ~25fps pacing ceiling; burst hides encode latency
+const POLL_ACTIVE_GAP = 14; // ~70fps pacing ceiling; burst self-throttles on encode
 const POLL_FRAME_MS_IDLE = Math.round(1000 / POLL_FPS_IDLE);
 const POLL_QUALITY_ACTIVE = 75;
 const POLL_QUALITY_IDLE = 75;
@@ -149,6 +149,43 @@ async function getBrowser(name = 'chromium') {
 
 const deviceKey = (sessionId, deviceId) => `${sessionId}:${deviceId}`;
 
+// Device presets no longer present a desktop identity on the stream. Non-CDP
+// engines (webkit, firefox) get a faithful UA at context creation; on iOS
+// presets even Chromium reports iPhone tokens so panels of the same device
+// tell the same story. Client-hint metadata stays coherent (alignIdentity).
+function identityUserAgent(browserName, spec, full) {
+  const major = String(full || '0').split('.')[0];
+  const fam = spec.family;
+  const ios = fam === 'iphone' || fam === 'ipad';
+  if (browserName === 'webkit') {
+    const os = fam === 'iphone' ? 'iPhone; CPU iPhone OS 17_5 like Mac OS X'
+      : fam === 'ipad' ? 'iPad; CPU OS 17_5 like Mac OS X'
+        : 'Macintosh; Intel Mac OS X 10_15_7';
+    const mobile = ios ? ' Mobile/15E148' : '';
+    const version = ios ? '17.5' : String(full || '17.5');
+    return `Mozilla/5.0 (${os}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version}${mobile} Safari/604.1`;
+  }
+  if (browserName === 'firefox') {
+    const rv = major || '139';
+    if (spec.isMobile || ios) {
+      const kind = fam === 'ipad' ? 'Tablet' : 'Mobile';
+      return `Mozilla/5.0 (Android 13; ${kind}; rv:${rv}.0) Gecko/${rv}.0 Firefox/${rv}.0`;
+    }
+    return `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${rv}.0) Gecko/${rv}.0 Firefox/${rv}.0`;
+  }
+  // Chromium family: keep the real Chrome version tokens (they must match the
+  // binary for Cloudflare), only the device part changes on iOS presets.
+  const chrome = `AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${full}`;
+  if (ios) {
+    const os = fam === 'iphone' ? 'iPhone; CPU iPhone OS 17_5 like Mac OS X' : 'iPad; CPU OS 17_5 like Mac OS X';
+    return `Mozilla/5.0 (${os}) ${chrome} Mobile/15E148 Safari/604.1`;
+  }
+  if (spec.isMobile) {
+    return `Mozilla/5.0 (Linux; Android 13; Pixel 7) ${chrome} Mobile Safari/537.36`;
+  }
+  return null; // desktop identity is built by alignIdentity (host-OS aware)
+}
+
 class Device {
   constructor(sessionId, deviceId, spec) {
     this.key = deviceKey(sessionId, deviceId);
@@ -206,6 +243,30 @@ class Device {
     this.inputBusy = false;
     this.coalescedMouse = null;
     this.coalescedWheel = null;
+    // Measurement-only instrumentation (HIGEN_POLL_DEBUG=1). Never read on the
+    // hot path when the env var is off; does not alter pipeline behavior.
+    if (process.env.HIGEN_POLL_DEBUG) {
+      this.dbg = { deltas: [], wheelLat: [], reaccel: [], burstSpread: [], burstHold: [], wheelApply: [], stagSpent: [], stagDiscarded: 0, lastEmitAt: 0, lastWheelAt: 0, reaccelT0: 0 };
+    }
+  }
+
+  dbgOnEmit() {
+    if (!this.dbg) return;
+    const now = Date.now();
+    if (this.dbg.lastEmitAt) {
+      this.dbg.deltas.push(now - this.dbg.lastEmitAt);
+      if (this.dbg.deltas.length > 600) this.dbg.deltas.shift();
+    }
+    this.dbg.lastEmitAt = now;
+    if (this.dbg.lastWheelAt && now - this.dbg.lastWheelAt < 400) {
+      this.dbg.wheelLat.push(now - this.dbg.lastWheelAt);
+      if (this.dbg.wheelLat.length > 400) this.dbg.wheelLat.shift();
+    }
+    if (this.dbg.reaccelT0) {
+      this.dbg.reaccel.push(now - this.dbg.reaccelT0);
+      if (this.dbg.reaccel.length > 100) this.dbg.reaccel.shift();
+      this.dbg.reaccelT0 = 0;
+    }
   }
 
   // Chromium/Edge use the CDP screencast (25fps); Firefox/WebKit have no
@@ -269,10 +330,23 @@ class Device {
             };
             const shots = [];
             for (let i = 0; i < POLL_BURST; i++) {
-              shots.push(this.page.screenshot(opts).then((buf) => ({ seq: i, buf })).catch(() => null));
+              shots.push(
+                this.page
+                  .screenshot(opts)
+                  .then((buf) => ({ seq: i, buf, at: this.dbg ? Date.now() : 0 }))
+                  .catch(() => null),
+              );
             }
             const done = (await Promise.all(shots)).filter(Boolean).sort((a, b) => a.seq - b.seq);
             for (const { buf } of done) this.pollEmit(buf);
+            if (this.dbg && done.length > 1) {
+              const spread = done[done.length - 1].at - done[0].at;
+              const hold = Date.now() - done[0].at;
+              this.dbg.burstSpread.push(spread);
+              this.dbg.burstHold.push(hold);
+              if (this.dbg.burstSpread.length > 300) this.dbg.burstSpread.shift();
+              if (this.dbg.burstHold.length > 300) this.dbg.burstHold.shift();
+            }
             if (process.env.HIGEN_POLL_DEBUG) {
               this.pollDbg = this.pollDbg || { total: 0, emit: 0, dur: 0, n: 0 };
               this.pollDbg.total += done.length;
@@ -343,12 +417,30 @@ class Device {
     } else {
       this.context = await b.newContext({
         viewport: { width: this.spec.width, height: this.spec.height },
-        deviceScaleFactor: 1,
+        // Faithful device pixel ratio: the stream screenshots with scale 'css'
+        // so frame dimensions stay at the CSS size while rendering is sharper.
+        deviceScaleFactor: Math.max(1, Math.min(4, Number(this.spec.dpr) || 1)),
         // Firefox has no mobile emulation: passing isMobile there throws.
         isMobile: mobile && this.browserName !== 'firefox' ? mobile : undefined,
         hasTouch: mobile,
         ignoreHTTPSErrors: true,
+        // Real device identity per engine (iPhone Safari on iOS presets, etc.).
+        userAgent: identityUserAgent(this.browserName, this.spec, String(b.version() || '')) || undefined,
       });
+      if (mobile) {
+        // Headless webkit/firefox report maxTouchPoints 0 even with hasTouch,
+        // which breaks touch-capability probes on mobile panels. Minimal
+        // patch; no bindings are exposed to the page. Registered before the
+        // first page so it runs on the initial document too.
+        await this.context.addInitScript(() => {
+          try {
+            Object.defineProperty(Navigator.prototype, 'maxTouchPoints', {
+              get: () => 5,
+              configurable: true,
+            });
+          } catch {}
+        }).catch(() => {});
+      }
       this.page = await this.context.newPage();
     }
     this.page.on('framenavigated', (f) => {
@@ -532,24 +624,30 @@ class Device {
       { brand: 'Not/A)Brand', version: '8.0.0.0' },
     ];
     const chrome = `AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${full}`;
-    const userAgent = mobile
-      ? `Mozilla/5.0 (Linux; Android 13; Pixel 7) ${chrome} Mobile Safari/537.36`
-      : `${desktop.ua} ${chrome} Safari/537.36`;
+    const ios = this.spec.family === 'iphone' || this.spec.family === 'ipad';
+    // iOS presets: report iPhone/iPad tokens instead of the generic Android
+    // Pixel 7 profile so every engine shows the same device identity. Client
+    // hints switch to iOS too, keeping the hint/UA story consistent.
+    const userAgent = ios
+      ? `Mozilla/5.0 (${this.spec.family === 'iphone' ? 'iPhone; CPU iPhone OS 17_5 like Mac OS X' : 'iPad; CPU OS 17_5 like Mac OS X'}) ${chrome} Mobile/15E148 Safari/604.1`
+      : mobile
+        ? `Mozilla/5.0 (Linux; Android 13; Pixel 7) ${chrome} Mobile Safari/537.36`
+        : `${desktop.ua} ${chrome} Safari/537.36`;
     try {
       await this.cdp.send('Network.setUserAgentOverride', {
         userAgent,
         acceptLanguage: 'en-US,en;q=0.9',
-        platform: mobile ? 'Linux armv8l' : desktop.cdpPlatform,
+        platform: ios ? 'iPhone' : mobile ? 'Linux armv8l' : desktop.cdpPlatform,
         userAgentMetadata: {
           brands,
           fullVersion: full,
           fullVersionList,
           mobile,
-          model: mobile ? 'Pixel 7' : '',
-          platform: mobile ? 'Android' : desktop.platform,
-          platformVersion: mobile ? '13.0.0' : desktop.platformVersion,
-          architecture: mobile ? '' : desktop.architecture,
-          bitness: mobile ? '' : desktop.bitness,
+          model: ios ? 'iPhone' : mobile ? 'Pixel 7' : '',
+          platform: ios ? 'iOS' : mobile ? 'Android' : desktop.platform,
+          platformVersion: ios ? '17.5.0' : mobile ? '13.0.0' : desktop.platformVersion,
+          architecture: ios ? '' : mobile ? '' : desktop.architecture,
+          bitness: ios ? '' : mobile ? '' : desktop.bitness,
           wow64: false,
         },
       });
@@ -729,6 +827,7 @@ class Device {
     for (const ws of this.clients) {
       if (this.clientVisibility.get(ws) !== false) sendBinary(ws, buf);
     }
+    this.dbgOnEmit();
   }
 
   enableFallback() {
@@ -834,6 +933,10 @@ class Device {
       quality: POLL_QUALITY_ACTIVE,
       scale: this.spec.width > FRAME_MAX_WIDTH ? FRAME_MAX_WIDTH / this.spec.width : 'css',
     };
+    // Firefox screenshots contend ~2x more than WebKit at the same depth
+    // (measured 68-87ms vs 36-47ms per capture at depth 4, Dot 20); a shallower
+    // pipeline wastes fewer out-of-order captures and emits more per second.
+    const depth = this.browserName === 'firefox' ? 3 : STAGGER_DEPTH;
     const runWorker = async (delayMs) => {
       if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
       while (this.staggerRunning && this.page && !this.fallback && this.hasVisibleClients()) {
@@ -841,23 +944,33 @@ class Device {
         const started = Date.now();
         try {
           const buf = await this.page.screenshot(opts);
-          if (this.staggerRunning && seq > this.staggerLastEmitted && !this.fallback && this.hasVisibleClients()) {
-            const dims = this.castDimensions();
-            if (buf.length >= blankThreshold(dims.maxWidth, dims.maxHeight)) {
-              this.staggerLastEmitted = seq;
-              this.lastCastAt = Date.now();
-              this.emitFrame(buf, true);
+          if (this.dbg) {
+            this.dbg.stagSpent.push(Date.now() - started);
+            if (this.dbg.stagSpent.length > 400) this.dbg.stagSpent.shift();
+          }
+          if (this.staggerRunning && !this.fallback && this.hasVisibleClients()) {
+            if (seq <= this.staggerLastEmitted) {
+              // Out-of-order finish: a later-seq frame was already emitted, so
+              // this capture is dropped to keep the stream monotonic.
+              if (this.dbg) this.dbg.stagDiscarded++;
+            } else {
+              const dims = this.castDimensions();
+              if (buf.length >= blankThreshold(dims.maxWidth, dims.maxHeight)) {
+                this.staggerLastEmitted = seq;
+                this.lastCastAt = Date.now();
+                this.emitFrame(buf, true);
+              }
             }
           }
         } catch {}
         const spent = Date.now() - started;
-        const targetPeriod = STAGGER_DEPTH * STAGGER_STEP_MS;
+        const targetPeriod = depth * STAGGER_STEP_MS;
         if (spent < targetPeriod && this.staggerRunning) {
           await new Promise((r) => setTimeout(r, Math.min(STAGGER_STEP_MS, targetPeriod - spent)));
         }
       }
     };
-    this.staggerWorkers = Array.from({ length: STAGGER_DEPTH }, (_, i) => runWorker(i * STAGGER_STEP_MS));
+    this.staggerWorkers = Array.from({ length: depth }, (_, i) => runWorker(i * STAGGER_STEP_MS));
   }
 
   stopStaggered() {
@@ -870,8 +983,12 @@ class Device {
       if (mode === 'active') {
         if (this.castMode === 'active' && this.staggerRunning) return;
         this.castMode = 'active';
-        await this.stopNativeScreencast();
+        // Start the stagger pipeline immediately — its first worker captures
+        // without waiting — and tear the idle native screencast down in the
+        // background. Awaiting stop() here used to leave ~500ms of dead air
+        // after the first wheel on Firefox (measured, Dot 20).
         this.startStaggered();
+        void this.stopNativeScreencast();
       } else {
         this.stopStaggered();
         await this.startNativeScreencast('idle');
@@ -1076,6 +1193,12 @@ class Device {
 
   async input(ev) {
     if (!this.page) return;
+    if (this.dbg && ev.kind === 'wheel') {
+      const now = Date.now();
+      const wasIdle = !this.isActive() || this.pollRepeat >= POLL_IDLE_REPEAT_LIMIT;
+      this.dbg.lastWheelAt = now;
+      if (wasIdle) this.dbg.reaccelT0 = now;
+    }
     this.lastInputAt = Date.now();
     this.wakeScreencast();
     if (!this.fallback && this.hasVisibleClients() && this.castMode !== 'active') {
@@ -1102,6 +1225,7 @@ class Device {
       return;
     }
     this.inputBusy = true;
+    const wheelT0 = this.dbg && ev.kind === 'wheel' ? Date.now() : 0;
     try {
       switch (ev.kind) {
         case 'mouse':
@@ -1200,6 +1324,10 @@ class Device {
       this.broadcast({ type: 'warning', message: String(err.message || err).slice(0, 200) });
     } finally {
       this.inputBusy = false;
+      if (this.dbg && wheelT0) {
+        this.dbg.wheelApply.push(Date.now() - wheelT0);
+        if (this.dbg.wheelApply.length > 400) this.dbg.wheelApply.shift();
+      }
       const next = this.coalescedWheel || this.coalescedMouse;
       if (this.coalescedWheel) this.coalescedWheel = null;
       else if (this.coalescedMouse) this.coalescedMouse = null;
@@ -1425,6 +1553,7 @@ const server = http.createServer(async (req, res) => {
           mode: dev.fallback ? 'fallback' : dev.isActive() ? 'active' : 'idle',
           paused: !dev.hasVisibleClients(),
           ...(process.env.HIGEN_POLL_DEBUG && dev.pollDbg ? { pollDbg: dev.pollDbg } : {}),
+          ...(process.env.HIGEN_POLL_DEBUG && dev.dbg ? { dbg: dev.dbg } : {}),
         });
       }
       let browserCpuSec = 0;
@@ -1588,6 +1717,8 @@ server.on('upgrade', (req, socket, head) => {
       width: Number(url.searchParams.get('width') || 1280),
       height: Number(url.searchParams.get('height') || 800),
       isMobile: url.searchParams.get('mobile') === '1',
+      dpr: Number(url.searchParams.get('dpr') || 1),
+      family: url.searchParams.get('family') || 'laptop',
       kbHeight: Number(url.searchParams.get('kb') || 0),
     };
     const browserName = url.searchParams.get('browser') || 'chromium';

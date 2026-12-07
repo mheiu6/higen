@@ -343,3 +343,78 @@ D:\C\higen\
 
 ### Kiểm chứng
 - WS probe cả 3 engine + scrollY test, `node --check`, `npm run build`, `oxlint` (0 error). Server đang chạy bản mới.
+
+## 24. ĐỢT 19: FPS ~60 CHO FIREFOX/WEBKIT — PHÁ BỎ GIỚI HẠN PLAYWRIGHT
+
+**Đã hoàn thành.** Kết quả đo: **WebKit ~65fps, Firefox ~61fps** (median 14–16ms/frame) khi trang có nội dung thay đổi liên tục + cuộn touchpad tần số thật (16ms/sự kiện).
+
+### Sự thật mã hóa (đã kiểm chứng bằng 4 thí nghiệm)
+- Trần ~20fps trước đó KHÔNG phải của browser: đó là do chính test gửi wheel mỗi 50ms (nội dung chỉ đổi 20 lần/s → chỉ có 20 frame unique dù chụp 110 ảnh/s).
+- Trang đổi nội dung bằng JS/rAF: WebKit chụp được 62 unique fps, Firefox 40fps. rAF đầu vào: Firefox 143/s, WebKit 62/s.
+- Firefox pref `layout.frame_rate=60`: KHÔNG có tác dụng (18fps trên trang scroll-changed-slow).
+- Kết luận: pipeline screenshot của Playwright đủ nhanh; nút cổ chai duy nhất còn lại là pacing 40ms của server.
+
+### Thay đổi
+- `POLL_ACTIVE_GAP`: 40 → 14ms (~70fps pacing ceiling). Burst tự điều tiết theo encode nên CPU chỉ tăng khi trang thực sự đổi nội dung.
+- Trang tĩnh: 0 frame/5s idle (dedupe + idle cadence 500ms hoạt động đúng), event-loop mean 15ms / max 43ms — không ảnh hưởng UI.
+
+### Các phương án ngoài Playwright đã phân tích (không cần)
+- Firefox CDP: đã bị loại khỏi Firefox hiện đại.
+- WebDriver BiDi: chưa có screencast API.
+- Extension trong trang (captureVisibleTab): cùng compositor, không nhanh hơn, thêm phức tạp.
+- Capture OS-level cửa sổ headful (Desktop Duplication): duy nhất vượt được 60fps, nhưng rủi ro flash cửa sổ, DPI, focus — không cần thiết vì đã đạt 65fps bằng pipeline hiện tại.
+
+### Kiểm chứng
+- WS probe webkit/firefox với trang rAF-animated + scroll: 65/61fps, không lỗi.
+- `node --check`, `npm run build`, `oxlint` OK. Server đang chạy bản mới.
+
+## 25. ĐỢT 20: CHẨN ĐOÁN "LAG CẢM QUAN" FIREFOX/WEBKIT + FIX KHOẢNG CHẾT 500MS
+
+**Bối cảnh:** fps đo được 60+ nhưng người dùng cảm nhận firefox/webkit "rất lag" so với chromium. Bước 1 = chỉ đo đạc (không sửa hành vi), Bước 2 = fix theo số liệu.
+
+### Sự thật mã hóa (Bước 1, đo qua HIGEN_POLL_DEBUG mở rộng)
+- Kiến trúc thật: firefox/webkit active = `startStaggered()` (4 worker, stagger 16ms, emit on-resolve); idle = `page.screencast.start` native 2fps; chromium/edge = CDP screencast 25fps. `startPolling`/burst chỉ là fallback (giả thuyết "burst Promise.all dồn cụm" bị loại — đường đó gần như dead code).
+- Instrumentation mới (debug-gated, trong `dev.dbg`, expose qua /api/stats): deltas (Δ giữa các frame unique), wheelLat, reaccel (wheel đầu sau idle → frame), wheelApply (roundtrip input), stagSpent (thời gian chụp stagger), stagDiscarded, burstSpread/hold.
+- Số liệu trang tĩnh + cuộn 60 wheel/s: chromium/edge 24fps Δ42ms đều; webkit 43-63fps Δ15-19ms; firefox Δ13ms nhưng **khựng 505ms giữa lúc cuộn** + stagSpent 68-87ms (gấp đôi webkit).
+- Firefox wheelApply 16-30ms (webkit 4-9ms); firefox reaccel 57ms vs webkit 30ms.
+- Lỗi test đã phát hiện: trang 300vh bị cuộn cạn (Phase "static" vô nghĩa) → dùng trang 100000px; client phải gửi `{type:'input', event:{kind:'wheel'}}` như frontend thật.
+- Chromium/edge im lặng ~2s sau chuỗi chuyển idle↔active + navigate (anomaly hiếm, chưa fix — theo dõi).
+
+### Thay đổi (Bước 2)
+- `startCast('active')` non-CDP: khởi động stagger NGAY, stop native screencast chạy nền (`void`) — trước đó `await stopNativeScreencast()` trước khi stagger start gây ~500ms dead air trên firefox.
+- `startStaggered()`: depth 3 riêng cho firefox (4 cho webkit) — tranh chấp screenshot là chi phí chính: stagSpent p50 68ms → 20-35ms.
+
+### Kết quả sau fix (đo lại cùng bộ test)
+- Firefox: fpsActive 66 (cao nhất 4 engine), ΔP95 37→25ms, reaccel 57→46ms, khủng hoảng giữa lúc cuộn 505ms → ≤48ms.
+- WebKit: không đổi (63fps, ΔP50 15ms). Chromium/Edge: không đổi (24fps Δ42ms).
+
+### Còn mở
+- Firefox static-scroll 17-50fps vs webkit 44 (compositor firefox sản xuất frame chậm khi cuộn liên tục) — chưa xử lý.
+- Cảm nhận lag còn lại có thể nằm ở frontend (decode/vẽ) hoặc trang thật nhiều panel — cần gắn đo phía client nếu phản hồi tiếp tục.
+
+### Bước 4 (bổ sung): đo end-to-end trên UI thật + nguyên nhân "vẫn lag"
+- Perf-tap frontend (`higen-perf=1` trong localStorage, qua `window.__higenPerfTap`): timestamp WS-arrival và draw mỗi frame trong `ResponsivePreview` + `worker.onmessage`. Chi phí 0 khi tắt.
+- Đo bằng Playwright (3 panel firefox/webkit/chromium, sync scroll, wheel CDP 16ms): arr→draw chỉ 2-6ms → **frontend (worker decode + transferFromImageBitmap) không phải thủ phạm**.
+- Nguyên nhân thật: backend của người dùng vẫn chạy **code cũ** (trước Đợt 20) — fix 500ms/depth-3 chưa từng hoạt động trong phiên test. Sau khi restart backend mới:
+  - Concurrent 3 engine (harness): firefox 19.4fps/P95-501ms → **54.8fps/P95-34ms**; webkit 25.4/145 → **56/22**; chromium ~25.6 (CDP, không đổi).
+  - Trên UI thật (2 panel streaming + panel thứ 3 bị pause do ngoài viewport): firefox **66fps ΔP50-15ms**, webkit **51fps ΔP50-22ms**.
+- Lưu ý: panel ngoài vùng nhìn bị frontend đánh dấu invisible → server pause stream (tính năng có sẵn); panel MacBook "mất" trong đo Playwright là do nằm dưới fold.
+- Sự cố quy trình: instance backend nền của agent bị orphan/killed khi user tự khởi động `npm run dev` (concurrently -k) — mọi lần đo sau này phải xác nhận backend đang chạy bản mới (check /api/stats có key `dbg`).
+
+### Bước 5: độ trung thực thiết bị WebKit/Firefox trên iPhone (device fidelity)
+**Vấn đề:** probe nhận diện (scratchpad/idcheck.mjs — trang diag render UA/platform/dpr/touch vào stream) cho thấy preset iPhone trên webkit báo danh tính Mac desktop Safari (UA mặc định Playwright), `navigator.platform` = Win32, dpr 1, maxTouchPoints 0. Nguyên nhân: `alignIdentity()` return sớm khi không có CDP (webkit/firefox không bao giờ được set UA), `newContext` hardcode `deviceScaleFactor: 1`, và chromium mobile dùng UA Android Pixel 7 cho cả iPhone.
+
+**Đã sửa (đồng ý từ user):**
+- WS handshake mang thêm `dpr` + `family` (frontend `ResponsivePreview.tsx` gửi `device.family`; server parse vào `spec`).
+- `identityUserAgent()` mới (module-level, trước `class Device`): webkit iPhone/iPad → UA iPhone/iPad Safari thật; webkit desktop → Safari Mac; firefox mobile → Android Firefox (không thể giả Safari vì engine là Gecko/GTK — Chromium giả iOS cũng chỉ là vỏ); chromium giữ token Chrome thật nhưng đổi phần thiết bị sang iPhone/iPad.
+- `open()` non-CDP: `deviceScaleFactor: spec.dpr` (clamp 1-4) + `userAgent` theo engine/family. Screenshot vẫn `scale:'css'` nên kích thước frame không đổi, chỉ render sắc hơn.
+- `alignIdentity()` (chromium): preset iOS báo UA iPhone + client hints iOS (platform 'iOS', model 'iPhone') — giữ mạch lạc UA/hints.
+- `maxTouchPoints`: headless webkit/firefox báo 0 dù `hasTouch` → `addInitScript` patch `Navigator.prototype.maxTouchPoints` = 5 cho context mobile non-CDP (đặt TRƯỚC `newPage()`; đặt sau thì không chạy).
+
+**Kết quả (idcheck + measure-fps):**
+- WebKit iPhone: UA iPhone Safari, dpr 3, touchPoints 5, uaData null (giống Safari thật — Safari không có userAgentData). `platform` vẫn Win32 — WebKit báo platform host, không có override; giới hạn đã ghi nhận.
+- Chromium iPhone: UA iPhone + uaData {mobile:true, platform:'iOS'}, dpr 3.
+- Firefox iPhone: UA Android Firefox/159, dpr 3, touchPoints 5 (giới hạn: Firefox không giả được iOS Safari).
+- FPS sau dpr 3: firefox 66fps (không đổi), webkit 43fps active / 51 static (từ ~51-63 — mất ~15% để render 3x rồi downsample, đổi lấy độ nét), chromium/edge 23-24 (không đổi).
+
+**Lưu ý quy trình:** server chỉ đọc code lúc start — sau mỗi lần sửa `server/index.mjs` phải restart; device cache trong RAM theo key `sessionId:deviceId` nên probe với session cũ sẽ tái dùng Device spec cũ (dẫn đến kết quả giả "không ăn" một lần trong phiên này).
