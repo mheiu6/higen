@@ -32,6 +32,16 @@ interface Dict {
   ctaTitle: string;
   ctaText: string;
   ctaButton: string;
+  devicesEyebrow: string;
+  devicesTitle: string;
+  devicesSub: string;
+  deviceFilterAll: string;
+  deviceFilterMobile: string;
+  deviceFilterTablet: string;
+  deviceFilterDesktop: string;
+  faqEyebrow: string;
+  faqTitle: string;
+  faqs: { q: string; a: string }[];
   footerNote: string;
 }
 
@@ -102,6 +112,33 @@ const en: Dict = {
   ctaTitle: 'See both breakpoints at once',
   ctaText: 'Open the workspace and load your site on every device in one click.',
   ctaButton: 'Open Workspace',
+  devicesEyebrow: 'Device presets',
+  devicesTitle: 'Ready for every viewport',
+  devicesSub: 'Twelve calibrated presets out of the box, plus custom dimensions.',
+  deviceFilterAll: 'All',
+  deviceFilterMobile: 'Mobile',
+  deviceFilterTablet: 'Tablet',
+  deviceFilterDesktop: 'Desktop',
+  faqEyebrow: 'Details',
+  faqTitle: 'Common questions',
+  faqs: [
+    {
+      q: 'Why real Chromium contexts instead of iframes?',
+      a: 'Many sites block iframe embedding via X-Frame-Options or CSP, and resized iframes do not replicate real mobile viewports, safe areas, or touch events. Each Higen panel is an isolated Playwright Chromium context.',
+    },
+    {
+      q: 'Does it work with localhost and private dev servers?',
+      a: 'Yes. Higen runs completely on your machine, so http://localhost:3000, Vite, Next.js, or any local dev URL loads directly with zero tunneling.',
+    },
+    {
+      q: 'How does team sharing work with .higen.json?',
+      a: 'Click Save in the workspace toolbar to write your active URL, device set, and custom presets to .higen.json. Commit it to your repo so teammates open the exact same layout.',
+    },
+    {
+      q: 'Can AI coding agents inspect the rendered screens?',
+      a: 'Yes. Start the built-in MCP server (npm run mcp) to let Cursor, Claude, or other agents open URLs, execute page JS, and capture per-device screenshots.',
+    },
+  ],
   footerNote:
     'Multi-device previewer for local development. A real-browser tool for testing your own sites — it does not bypass Cloudflare or any anti-bot system.',
 };
@@ -173,6 +210,33 @@ const vi: Dict = {
   ctaTitle: 'Xem cả hai breakpoint cùng lúc',
   ctaText: 'Mở workspace và load trang của bạn trên mọi thiết bị chỉ bằng một cú click.',
   ctaButton: 'Mở Workspace',
+  devicesEyebrow: 'Thiết bị dựng sẵn',
+  devicesTitle: 'Sẵn sàng cho mọi khung hình',
+  devicesSub: 'Mười hai cấu hình chuẩn có sẵn, kèm tuỳ chọn kích thước riêng.',
+  deviceFilterAll: 'Tất cả',
+  deviceFilterMobile: 'Di động',
+  deviceFilterTablet: 'Tablet',
+  deviceFilterDesktop: 'Desktop',
+  faqEyebrow: 'Chi tiết',
+  faqTitle: 'Câu hỏi thường gặp',
+  faqs: [
+    {
+      q: 'Tại sao dùng Chromium context thật thay vì iframe?',
+      a: 'Nhiều trang chặn nhúng iframe bằng X-Frame-Options hoặc CSP, và iframe thu nhỏ không mô phỏng đúng viewport, safe area hay thao tác chạm. Mỗi khung Higen là một Chromium context độc lập.',
+    },
+    {
+      q: 'Có dùng được với localhost và dev server nội bộ không?',
+      a: 'Có. Higen chạy hoàn toàn trên máy bạn nên http://localhost:3000, Vite, Next.js hay bất kỳ URL local nào đều mở trực tiếp, không cần tunnel.',
+    },
+    {
+      q: 'Chia sẻ workspace cho team qua .higen.json như thế nào?',
+      a: 'Nhấn Lưu trên thanh công cụ workspace để ghi URL, bộ thiết bị và thiết bị tuỳ chỉnh vào .higen.json. Commit file này lên repo để cả team mở cùng một cấu hình.',
+    },
+    {
+      q: 'AI agent có thể tự kiểm tra giao diện được không?',
+      a: 'Có. Chạy MCP server tích hợp (npm run mcp) để Cursor, Claude hoặc các AI agent tự mở URL, chạy JS và chụp ảnh từng thiết bị.',
+    },
+  ],
   footerNote:
     'Trình xem trước đa thiết bị cho phát triển local. Công cụ browser thật để test trang của bạn — không vượt qua Cloudflare hay bất kỳ hệ thống chống bot nào.',
 };
@@ -244,6 +308,33 @@ const de: Dict = {
   ctaTitle: 'Beide Breakpoints auf einen Blick',
   ctaText: 'Öffnen Sie den Workspace und laden Sie Ihre Website mit einem Klick auf allen Geräten.',
   ctaButton: 'Workspace öffnen',
+  devicesEyebrow: 'Geräte-Presets',
+  devicesTitle: 'Bereit für jeden Viewport',
+  devicesSub: 'Zwölf kalibrierte Voreinstellungen ab Werk sowie eigene Maße.',
+  deviceFilterAll: 'Alle',
+  deviceFilterMobile: 'Mobil',
+  deviceFilterTablet: 'Tablet',
+  deviceFilterDesktop: 'Desktop',
+  faqEyebrow: 'Details',
+  faqTitle: 'Häufige Fragen',
+  faqs: [
+    {
+      q: 'Warum echte Chromium-Kontexte statt iframes?',
+      a: 'Viele Websites blockieren iframes über X-Frame-Options oder CSP, und skalierte iframes bilden echte Viewports, Safe Areas oder Touch-Events nicht korrekt ab. Jedes Higen-Panel nutzt einen isolierten Chromium-Kontext.',
+    },
+    {
+      q: 'Funktioniert es mit localhost und lokalen Dev-Servern?',
+      a: 'Ja. Higen läuft vollständig lokal auf Ihrem Rechner — http://localhost:3000, Vite oder Next.js lassen sich direkt ohne Tunneling laden.',
+    },
+    {
+      q: 'Wie funktioniert das Team-Sharing mit .higen.json?',
+      a: 'Klicken Sie in der Workspace-Leiste auf Speichern, um URL, aktive Geräte und eigene Presets in .higen.json zu sichern. Committen Sie die Datei im Repo.',
+    },
+    {
+      q: 'Können KI-Agenten die Ansichten direkt prüfen?',
+      a: 'Ja. Starten Sie den integrierten MCP-Server (npm run mcp), damit Cursor oder Claude URLs öffnen, JS ausführen und Screenshots pro Gerät aufnehmen können.',
+    },
+  ],
   footerNote:
     'Multi-Geräte-Previewer für die lokale Entwicklung. Ein Echt-Browser-Werkzeug zum Testen Ihrer eigenen Websites — es umgeht weder Cloudflare noch Anti-Bot-Systeme.',
 };
@@ -315,6 +406,33 @@ const zh: Dict = {
   ctaTitle: '同时查看两个断点',
   ctaText: '打开工作区，一键在所有设备上加载您的网站。',
   ctaButton: '打开工作区',
+  devicesEyebrow: '内置设备',
+  devicesTitle: '适配每一种视口',
+  devicesSub: '开箱即用十二款校准预设，也支持自定义尺寸。',
+  deviceFilterAll: '全部',
+  deviceFilterMobile: '手机',
+  deviceFilterTablet: '平板',
+  deviceFilterDesktop: '桌面',
+  faqEyebrow: '技术细节',
+  faqTitle: '常见问题',
+  faqs: [
+    {
+      q: '为什么使用真实 Chromium 上下文而不是 iframe？',
+      a: '许多站点会通过 X-Frame-Options 或 CSP 禁止 iframe 嵌入，且缩放 iframe 无法准确还原视口、安全区和触控事件。Higen 的每个面板都是独立的 Playwright Chromium 上下文。',
+    },
+    {
+      q: '支持 localhost 和本地开发服务器吗？',
+      a: '支持。Higen 完全运行在本地，http://localhost:3000、Vite、Next.js 等本地地址无需内网穿透即可直接加载。',
+    },
+    {
+      q: '如何通过 .higen.json 在团队内共享配置？',
+      a: '点击工作区工具栏中的保存按钮，即可将当前 URL、设备列表和自定义设备写入 .higen.json，提交到仓库后团队成员可一键同步。',
+    },
+    {
+      q: 'AI 编程代理可以自动检查页面效果吗？',
+      a: '可以。启动内置 MCP 服务器（npm run mcp），即可让 Cursor、Claude 等代理打开网页、执行 JS 并截取各设备画面。',
+    },
+  ],
   footerNote:
     '面向本地开发的多设备预览器。用于测试自己网站的真实浏览器工具 — 它不会绕过 Cloudflare 或任何反机器人系统。',
 };

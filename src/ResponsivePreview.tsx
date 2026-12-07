@@ -198,6 +198,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const frameRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const scalerRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [frameHeights, setFrameHeights] = useState<Record<string, number>>({});
+  const [labelHeights, setLabelHeights] = useState<Record<string, number>>({});
+  const [areaW, setAreaW] = useState(0);
   const socketsRef = useRef<Record<string, WebSocket | null>>({});
   const previewAreaRef = useRef<HTMLDivElement | null>(null);
   const deviceMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1255,15 +1257,16 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   );
 
   // transform: scale does not shrink the layout box, so the outer frame needs an
-  // explicit height = unscaled content height x zoom. The observer reports the
-  // unscaled height whenever content changes (keyboard toggle, rotate, label).
+  // explicit height = label height (unscaled, outside the scaler) + unscaled
+  // content height x zoom. The observer reports both whenever content changes
+  // (keyboard toggle, rotate, label title wrap).
   useEffect(() => {
-    const ro = new ResizeObserver((entries) => {
+    const measure = () => {
       setFrameHeights((prev) => {
         const next = { ...prev };
         let changed = false;
-        for (const e of entries) {
-          const el = e.target as HTMLElement;
+        for (const el of Object.values(scalerRefs.current)) {
+          if (!el) continue;
           const id = el.dataset.deviceId;
           if (id && next[id] !== el.offsetHeight) {
             next[id] = el.offsetHeight;
@@ -1272,10 +1275,53 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         }
         return changed ? next : prev;
       });
-    });
+      setLabelHeights((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const el of Object.values(scalerRefs.current)) {
+          const frame = el?.parentElement;
+          if (!frame) continue;
+          const id = frame.dataset.deviceId;
+          const label = frame.querySelector('.device-label') as HTMLElement | null;
+          const h = label ? label.offsetHeight + parseFloat(getComputedStyle(label).marginBottom || '0') : 0;
+          if (id && next[id] !== h) {
+            next[id] = h;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+    const ro = new ResizeObserver(measure);
     for (const el of Object.values(scalerRefs.current)) if (el) ro.observe(el);
     return () => ro.disconnect();
   }, [devices]);
+
+  // Track the preview area width so Grid can divide it into equal columns and
+  // Wrap/Grid can scale oversized devices down instead of letting them overlap.
+  useEffect(() => {
+    const area = previewAreaRef.current;
+    if (!area || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setAreaW(area.clientWidth));
+    ro.observe(area);
+    setAreaW(area.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+
+  // Per-device fit scale: in Grid every column is (areaContentW - gaps) / cols
+  // wide; in Wrap the budget is the full content width. Row scrolls instead.
+  const fitScaleFor = (width: number): number => {
+    if (layout === 'row' || areaW <= 0) return 1;
+    const gap = 20;
+    const contentW = areaW - 40;
+    if (contentW <= 0) return 1;
+    const avail =
+      layout === 'grid'
+        ? Math.max(1, Math.floor((contentW + gap) / (340 + gap))) // same track math as the CSS grid
+        : 1;
+    const colW = (contentW - gap * (avail - 1)) / avail;
+    return Math.min(1, colW / width);
+  };
 
   const handleWheel = (device: DevicePreset) => (ev: React.WheelEvent) => {
     const canvas = canvasRefs.current[device.id];
@@ -1731,8 +1777,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           // The virtual keyboard is a 1:1 replica of the real device keyboard:
           // while it is open the frame locks to 100% so the keys stay true to
           // life and exactly span the device width (no overflow, no scaling).
-          const frameZoom = kbOpen ? 1 : zoom;
-          const scaledH = (frameHeights[device.id] || 0) * frameZoom;
+          const frameZoom = kbOpen ? 1 : zoom * fitScaleFor(eff.width);
+          const scaledH = (frameHeights[device.id] || 0) * frameZoom + (labelHeights[device.id] || 0);
           return (
             <div
               key={device.id}
@@ -1741,18 +1787,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               data-device-id={device.id}
               style={{ width: eff.width * frameZoom, height: scaledH || undefined }}
             >
-              <div
-                className="frame-scaler"
-                ref={setScalerRef(device.id)}
-                data-device-id={device.id}
-                style={{ width: eff.width, transform: `scale(${frameZoom})` }}
-              >
-              <div className="device-label" style={{ maxWidth: `${eff.width}px` }}>
+              <div className="device-label" data-device-id={device.id}>
                 <span>
                   {device.name}{' '}
                   <span className="dimensions">
                     {eff.width}x{eff.height}
-                    {state.rotated ? ' ⟲' : ''}
+                    {state.rotated ? ' (rotated)' : ''}
                   </span>
                   {state.title ? <span className="dimensions"> | {state.title}</span> : null}
                 </span>
@@ -1831,6 +1871,12 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                 </div>
               </div>
 
+              <div
+                className="frame-scaler"
+                ref={setScalerRef(device.id)}
+                data-device-id={device.id}
+                style={{ width: eff.width, transform: `scale(${frameZoom})` }}
+              >
               <div className="device-bare">
                 <div
                   className="frame-body"
