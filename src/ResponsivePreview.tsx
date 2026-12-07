@@ -1,0 +1,2283 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DEVICE_GROUPS, DEVICE_PRESETS, findDevice, isCustomDevice, makeCustomDevice } from './devices';
+import type { DevicePreset } from './devices';
+import { LANGS, WSDICTS, setLang, useLang } from './i18n';
+import { VirtualKeyboard } from './VirtualKeyboard';
+import {
+  IconArrowsVertical,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChevronsLeft,
+  IconCursorClick,
+  IconDevices,
+  IconEdit,
+  IconEyeOff,
+  IconKeyboard,
+  IconMedia,
+  IconMoon,
+  IconPlus,
+  IconRuler,
+  IconReload,
+  IconRotate,
+  IconSave,
+  IconSun,
+  IconUnlink,
+} from './icons';
+
+export type { DevicePreset };
+export { DEVICE_PRESETS };
+
+export type SyncMode = 'off' | 'scroll' | 'click-scroll';
+
+// Selection payload shared by canvas pick and Elements-tree pick.
+type EditSel = {
+  deviceId: string;
+  marker: string;
+  selector: string;
+  tag: string;
+  rect: { x: number; y: number; w: number; h: number };
+  origCss: string;
+  origText: string | null;
+  hasChildren: boolean;
+};
+
+export const DEFAULT_URL = 'http://localhost:3000';
+
+const normalizeUrl = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('URL is empty');
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `http://${trimmed}`;
+  const u = new URL(withScheme);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error('Only http:// and https:// URLs are allowed');
+  }
+  return u.toString();
+};
+
+interface ResponsivePreviewProps {
+  onBack: () => void;
+}
+
+interface DeviceState {
+  streaming: boolean;
+  loading: boolean;
+  paused: boolean;
+  keyboardOpen: boolean;
+  inputType?: string;
+  enterKeyHint?: string;
+  rotated: boolean;
+  colorScheme: 'auto' | 'light' | 'dark';
+  network: 'online' | '3g' | 'offline';
+  error: string | null;
+  connecting: boolean;
+  title: string;
+}
+
+const initialDeviceState: DeviceState = {
+  streaming: false,
+  loading: true,
+  paused: false,
+  keyboardOpen: false,
+  rotated: false,
+  colorScheme: 'auto',
+  network: 'online',
+  error: null,
+  connecting: false,
+  title: '',
+};
+
+type KbLang = 'en' | 'vi' | 'de' | 'zh';
+
+const KB_LANG_META: Record<KbLang, { flag: string; label: string }> = {
+  en: { flag: '🇬🇧', label: 'English (QWERTY)' },
+  vi: { flag: '🇻🇳', label: 'Tiếng Việt (Telex)' },
+  de: { flag: '🇩🇪', label: 'Deutsch (QWERTZ)' },
+  zh: { flag: '🇨🇳', label: '中文 (Pinyin)' },
+};
+
+type CanvasRenderer =
+  | { kind: 'bitmap'; ctx: ImageBitmapRenderingContext }
+  | { kind: '2d'; ctx: CanvasRenderingContext2D };
+
+export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
+  const lang = useLang();
+  const t = WSDICTS[lang];
+  const [langOpen, setLangOpen] = useState(false);
+  const [kbdMenuOpen, setKbdMenuOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [qualityBusy, setQualityBusy] = useState(false);
+  const [qualityError, setQualityError] = useState<string | null>(null);
+  const [qualityReport, setQualityReport] = useState<any>(null);
+  const [qualityEngines, setQualityEngines] = useState<string[]>(['chrome', 'firefox', 'webkit']);
+  const [agentInput, setAgentInput] = useState('');
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentMessages, setAgentMessages] = useState<{ role: 'user' | 'assistant'; text: string }[]>([]);
+  const [urlInput, setUrlInput] = useState(DEFAULT_URL);
+  const [activeUrl, setActiveUrl] = useState<string | null>(null);
+  const [browserEngines, setBrowserEngines] = useState<Record<string, 'chromium' | 'firefox' | 'webkit'>>({});
+  const [devices, setDevices] = useState<DevicePreset[]>([
+    findDevice('iphone-14')!,
+    findDevice('ipad-mini')!,
+    findDevice('macbook-air')!,
+  ]);
+  const [states, setStates] = useState<Record<string, DeviceState>>({});
+  const [customDevices, setCustomDevices] = useState<DevicePreset[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-custom-devices') || '[]');
+      return Array.isArray(saved) ? saved.filter((d) => isCustomDevice(d)) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showCustomForm, setShowCustomForm] = useState(false);
+  const [syncMode, setSyncMode] = useState<SyncMode>(() => {
+    const saved = localStorage.getItem('higen-sync');
+    return saved === 'scroll' || saved === 'click-scroll' ? saved : 'off';
+  });
+  const [limit, setLimit] = useState<number>(6);
+  const [kbLangs, setKbLangs] = useState<Record<string, KbLang>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-kblangs') || '{}');
+      return typeof saved === 'object' && saved ? saved : {};
+    } catch {
+      return {};
+    }
+  });
+  const deviceKbLang = (id: string): KbLang => kbLangs[id] || 'en';
+  const setDeviceKbLang = (id: string, next: KbLang) => {
+    setKbLangs((prev) => {
+      const map = { ...prev, [id]: next };
+      localStorage.setItem('higen-kblangs', JSON.stringify(map));
+      return map;
+    });
+  };
+  const setAllKbLang = (next: KbLang) => {
+    const map: Record<string, KbLang> = {};
+    for (const d of devicesRef.current) map[d.id] = next;
+    localStorage.setItem('higen-kblangs', JSON.stringify(map));
+    setKbLangs(map);
+  };
+  const [theme, setTheme] = useState<'dark' | 'light'>(
+    () => (localStorage.getItem('higen-theme') as 'dark' | 'light') || 'dark',
+  );
+  const [toolbarHidden, setToolbarHidden] = useState<boolean>(
+    () => localStorage.getItem('higen-toolbar-hidden') === '1',
+  );
+  const [zoom, setZoom] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('higen-zoom'));
+    return saved >= 0.4 && saved <= 1.6 ? saved : 1;
+  });
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [layout, setLayout] = useState<'wrap' | 'row' | 'grid'>(() => {
+    const saved = localStorage.getItem('higen-layout');
+    return saved === 'row' || saved === 'grid' ? saved : 'wrap';
+  });
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [measureOn, setMeasureOn] = useState(false);
+  const [mediaOn, setMediaOn] = useState(false);
+  const [measureBoxes, setMeasureBoxes] = useState<Record<string, { x: number; y: number; w: number; h: number; label: string } | null>>({});
+  const [mediaData, setMediaData] = useState<Record<string, { dir: 'min' | 'max'; value: number }[]>>({});
+  const [editMode, setEditMode] = useState(false);
+  const [sel, setSel] = useState<EditSel | null>(null);
+  const [editTextDraft, setEditTextDraft] = useState('');
+  // DevTools sidebar (Dot 13): DOM tree + per-declaration inline style editing.
+  const [devtoolsW, setDevtoolsW] = useState(() => {
+    const v = Number(localStorage.getItem('higen-dtw'));
+    return v >= 280 && v <= 600 ? v : 340;
+  });
+  const [dtTree, setDtTree] = useState<{ anc: { node: string; tag: string }[]; children: { node: string; tag: string }[] } | null>(null);
+  const [dtDecls, setDtDecls] = useState<{ prop: string; value: string; on: boolean }[]>([]);
+  const [dtComputed, setDtComputed] = useState<[string, string][]>([]);
+  const [dtNewProp, setDtNewProp] = useState('');
+  const [dtNewValue, setDtNewValue] = useState('');
+  const dtDrag = useRef<{ startX: number; startW: number; w: number } | null>(null);
+  const [urlHistory, setUrlHistory] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('higen-url-history') || '[]');
+      return Array.isArray(saved) ? saved.filter((u) => typeof u === 'string').slice(0, 8) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const sessionId = useRef(Math.random().toString(36).slice(2) + Date.now().toString(36));
+  const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const frameRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scalerRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [frameHeights, setFrameHeights] = useState<Record<string, number>>({});
+  const socketsRef = useRef<Record<string, WebSocket | null>>({});
+  const previewAreaRef = useRef<HTMLDivElement | null>(null);
+  const deviceMenuRef = useRef<HTMLDivElement | null>(null);
+  const rendererRefs = useRef<Record<string, CanvasRenderer | null>>({});
+  const workerRef = useRef<Worker | null>(null);
+  const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
+  const visibilityRef = useRef<Record<string, boolean>>({});
+  const isSyncing = useRef(false);
+  const lastScrollSend = useRef<Record<string, number>>({});
+  const lastHoverSend = useRef<Record<string, number>>({});
+  const lastMeasureSend = useRef<Record<string, number>>({});
+  const devicesRef = useRef(devices);
+  const statesRef = useRef(states);
+  const activeUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeUrlRef.current = activeUrl;
+  }, [activeUrl]);
+  const lastResizeSig = useRef<Record<string, string>>({});
+  useEffect(() => {
+    devicesRef.current = devices;
+  }, [devices]);
+  useEffect(() => {
+    statesRef.current = states;
+  }, [states]);
+  useEffect(() => {
+    localStorage.setItem('higen-custom-devices', JSON.stringify(customDevices));
+  }, [customDevices]);
+
+  const allDevices = useMemo(() => [...DEVICE_PRESETS, ...customDevices], [customDevices]);
+  const findAnyDevice = (id: string) => allDevices.find((d) => d.id === id);
+
+  // Effective per-device dimensions: rotation swaps width/height without
+  // touching the preset itself.
+  const effDevice = (device: DevicePreset): DevicePreset => {
+    const st = states[device.id] || initialDeviceState;
+    return st.rotated ? { ...device, width: device.height, height: device.width } : device;
+  };
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('higen-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const saved = localStorage.getItem('higen-devices');
+    const savedUrl = localStorage.getItem('higen-url');
+    if (saved) {
+      try {
+        const ids: string[] = JSON.parse(saved);
+        const restored = ids.map((id) => findAnyDevice(id)).filter(Boolean) as DevicePreset[];
+        if (restored.length) setDevices(restored);
+      } catch {}
+    }
+    if (savedUrl) setUrlInput(savedUrl);
+    // Team-shared workspace: .higen.json provides defaults (only where the
+    // browser has no local memory of its own) and merges custom devices.
+    fetch('/api/config')
+      .then((r) => r.json())
+      .then(({ config }) => {
+        if (!config) return;
+        const fileCustoms: DevicePreset[] = Array.isArray(config.customDevices)
+          ? config.customDevices.filter((d: DevicePreset) => isCustomDevice(d))
+          : [];
+        if (fileCustoms.length) {
+          setCustomDevices((prev) => {
+            const known = new Set(prev.map((d) => d.id));
+            return [...prev, ...fileCustoms.filter((d) => !known.has(d.id))];
+          });
+        }
+        if (!localStorage.getItem('higen-devices') && Array.isArray(config.devices)) {
+          const restored = config.devices
+            .map((id: string) => findAnyDevice(id))
+            .filter(Boolean) as DevicePreset[];
+          if (restored.length) setDevices(restored);
+        }
+        if (!savedUrl && typeof config.url === 'string') setUrlInput(config.url);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('higen-devices', JSON.stringify(devices.map((d) => d.id)));
+  }, [devices]);
+
+  useEffect(() => {
+    localStorage.setItem('higen-sync', syncMode);
+  }, [syncMode]);
+
+  useEffect(() => {
+    localStorage.setItem('higen-toolbar-hidden', toolbarHidden ? '1' : '0');
+  }, [toolbarHidden]);
+
+  useEffect(() => {
+    localStorage.setItem('higen-zoom', String(zoom));
+  }, [zoom]);
+
+  useEffect(() => {
+    localStorage.setItem('higen-layout', layout);
+  }, [layout]);
+
+  useEffect(() => {
+    if (!menuFor) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target?.closest?.('.device-menu')) setMenuFor(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [menuFor]);
+
+  const drawBitmapToCanvas = useCallback((deviceId: string, bitmap: ImageBitmap, w: number, h: number) => {
+    const canvas = canvasRefs.current[deviceId];
+    if (!canvas) {
+      bitmap.close();
+      return;
+    }
+    const bw = canvas.width || w;
+    const bh = canvas.height || h;
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+
+    // The worker scales frames into the UI-controlled target size, so matching
+    // bitmaps take the fast bitmaprenderer path. A mismatch can only be a
+    // transient resync — draw scaled when a 2d context is obtainable, otherwise
+    // drop the frame and resync the worker instead of reallocating contexts.
+    const refs = rendererRefs.current;
+    if (w === canvas.width && h === canvas.height) {
+      let renderer = refs[deviceId];
+      if (!renderer) {
+        const bitmapCtx = canvas.getContext('bitmaprenderer');
+        renderer = bitmapCtx ? { kind: 'bitmap', ctx: bitmapCtx } : null;
+        refs[deviceId] = renderer;
+      }
+      if (renderer?.kind === 'bitmap') {
+        renderer.ctx.transferFromImageBitmap(bitmap);
+        return;
+      }
+    }
+    let renderer = refs[deviceId];
+    if (!renderer || renderer.kind === '2d') {
+      const ctx2d = canvas.getContext('2d', { alpha: false });
+      if (ctx2d) {
+        renderer = { kind: '2d', ctx: ctx2d };
+        refs[deviceId] = renderer;
+        renderer.ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+        return;
+      }
+    }
+    workerRef.current?.postMessage({ type: 'resize', deviceId, width: canvas.width, height: canvas.height });
+    bitmap.close();
+  }, []);
+
+  useEffect(() => {
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
+    const worker = new Worker(new URL('./frameWorker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (
+      ev: MessageEvent<{ type: string; deviceId: string; bitmap: ImageBitmap; width: number; height: number }>,
+    ) => {
+      if (ev.data?.type === 'bitmap') {
+        drawBitmapToCanvas(ev.data.deviceId, ev.data.bitmap, ev.data.width, ev.data.height);
+      }
+    };
+    workerRef.current = worker;
+    return () => {
+      worker.terminate();
+      workerRef.current = null;
+    };
+  }, [drawBitmapToCanvas]);
+
+  // Keep the worker's target surface in sync with the UI viewport (rotate,
+  // virtual keyboard). The worker scales every frame into that size, so the
+  // canvas never receives a mismatched bitmap (the old per-frame resize blanked
+  // out the bottom slice during keyboard transitions and froze typed text).
+  useEffect(() => {
+    const worker = workerRef.current;
+    if (!worker) return;
+    for (const d of devices) {
+      const eff = effDevice(d);
+      const st = states[d.id] || initialDeviceState;
+      const vh =
+        st.keyboardOpen && d.keyboardHeight > 0 ? Math.max(200, eff.height - d.keyboardHeight) : eff.height;
+      // Only post a resize when the target surface actually changed — this effect
+      // re-runs on every state update, and flooding the worker with identical
+      // resize messages while it decodes JPEG frames causes visible jank.
+      const sig = `${eff.width}x${vh}`;
+      if (lastResizeSig.current[d.id] === sig) continue;
+      lastResizeSig.current[d.id] = sig;
+      worker.postMessage({ type: 'resize', deviceId: d.id, width: eff.width, height: vh });
+    }
+  }, [devices, states]);
+
+  const paintFrameFallback = useCallback(
+    async (deviceId: string, buffer: ArrayBuffer) => {
+      try {
+        const bitmap = await createImageBitmap(new Blob([buffer], { type: 'image/jpeg' }));
+        drawBitmapToCanvas(deviceId, bitmap, bitmap.width, bitmap.height);
+      } catch {}
+    },
+    [drawBitmapToCanvas],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const inInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable;
+      const inCanvas = target?.classList?.contains('device-canvas');
+
+      const key = ev.key.toLowerCase();
+      if (key === 'escape' && devicesOpen) {
+        setDevicesOpen(false);
+        return;
+      }
+      if (key === 'h' && (ev.altKey || (!inInput && !inCanvas))) {
+        ev.preventDefault();
+        setToolbarHidden((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [devicesOpen]);
+
+  useEffect(() => {
+    if (!devicesOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (deviceMenuRef.current && !deviceMenuRef.current.contains(ev.target as Node)) {
+        setDevicesOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [devicesOpen]);
+
+  useEffect(() => {
+    if (!langOpen) return;
+    const onDown = (ev: PointerEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(ev.target as Node)) setLangOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [langOpen]);
+
+  useEffect(() => {
+    const area = previewAreaRef.current;
+    if (!area || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const deviceId = (entry.target as HTMLElement).dataset.deviceId;
+          if (!deviceId) continue;
+          const visible = entry.isIntersecting;
+          if (visibilityRef.current[deviceId] === visible) continue;
+          visibilityRef.current[deviceId] = visible;
+          const ws = socketsRef.current[deviceId];
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'visibility', visible }));
+          }
+        }
+      },
+      { root: area, threshold: 0.02 },
+    );
+    for (const d of devices) {
+      const el = frameRefs.current[d.id];
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [devices]);
+
+  useEffect(() => {
+    const area = previewAreaRef.current;
+    if (!area) return;
+    // React registers wheel listeners passively, so preventDefault() in onWheel
+    // cannot keep the workspace from scrolling. This non-passive listener blocks
+    // the default workspace scroll whenever the wheel starts over a device panel.
+    const block = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('.device-canvas, .device-frame')) {
+        e.preventDefault();
+      }
+    };
+    area.addEventListener('wheel', block, { passive: false });
+    return () => area.removeEventListener('wheel', block);
+  }, []);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  const patchState = useCallback((deviceId: string, patch: Partial<DeviceState>) => {
+    setStates((prev) => ({ ...prev, [deviceId]: { ...(prev[deviceId] || initialDeviceState), ...patch } }));
+  }, []);
+
+  const setKeyboardOpen = useCallback(
+    (device: DevicePreset, open: boolean, meta?: { inputType?: string; enterKeyHint?: string }) => {
+      if (device.keyboardHeight <= 0) return;
+      patchState(device.id, {
+        keyboardOpen: open,
+        ...(meta ? { inputType: meta.inputType, enterKeyHint: meta.enterKeyHint } : {}),
+      });
+      const ws = socketsRef.current[device.id];
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'keyboard', open, height: open ? device.keyboardHeight : 0 }));
+      }
+    },
+    [patchState],
+  );
+
+  const sendEvent = useCallback((deviceId: string, event: Record<string, unknown>) => {
+    const ws = socketsRef.current[deviceId];
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', event }));
+  }, []);
+
+  const sendControl = useCallback((deviceId: string, msg: Record<string, unknown>) => {
+    const ws = socketsRef.current[deviceId];
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  }, []);
+
+  const nudge = useCallback(
+    (deviceId: string) => sendControl(deviceId, { type: 'nudge' }),
+    [sendControl],
+  );
+
+  const toggleRotate = useCallback(
+    (device: DevicePreset) => {
+      const next = !(statesRef.current[device.id] || initialDeviceState).rotated;
+      patchState(device.id, { rotated: next });
+      sendControl(device.id, { type: 'rotate', rotated: next });
+    },
+    [patchState, sendControl],
+  );
+
+  const applyColorScheme = useCallback(
+    (device: DevicePreset, scheme: DeviceState['colorScheme']) => {
+      patchState(device.id, { colorScheme: scheme });
+      sendControl(device.id, { type: 'colorScheme', scheme });
+    },
+    [patchState, sendControl],
+  );
+
+  const applyNetwork = useCallback(
+    (device: DevicePreset, profile: DeviceState['network']) => {
+      patchState(device.id, { network: profile });
+      sendControl(device.id, { type: 'network', profile });
+    },
+    [patchState, sendControl],
+  );
+
+  const sendToAll = useCallback(
+    (event: Record<string, unknown>, exceptId?: string) => {
+      for (const d of devicesRef.current) {
+        if (d.id !== exceptId) sendEvent(d.id, event);
+      }
+    },
+    [sendEvent],
+  );
+
+  // Runs a JS expression inside the remote page through /api/device/eval and
+  // returns the parsed JSON result (or null on any failure). Used by the
+  // measure overlay and the media-query inspector — no server changes needed.
+  const evalOnDevice = useCallback(async (deviceId: string, expression: string): Promise<unknown> => {
+    try {
+      const r = await fetch('/api/device/eval', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: sessionId.current, deviceId, expression }),
+      });
+      if (!r.ok) return null;
+      const j = (await r.json()) as { ok?: boolean; result?: string };
+      if (!j.ok || typeof j.result !== 'string') return null;
+      try {
+        return JSON.parse(j.result);
+      } catch {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const probeMeasure = useCallback(
+    async (device: DevicePreset, x: number, y: number) => {
+      const now = Date.now();
+      if (now - (lastMeasureSend.current[device.id] || 0) < 90) return;
+      lastMeasureSend.current[device.id] = now;
+      const expression =
+        `(() => { const el = document.elementFromPoint(${x}, ${y}); if (!el) return null; ` +
+        `const r = el.getBoundingClientRect(); ` +
+        `const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; ` +
+        `return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), ` +
+        `label: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls }; })()`;
+      const res = (await evalOnDevice(device.id, expression)) as {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        label: string;
+      } | null;
+      setMeasureBoxes((prev) => ({ ...prev, [device.id]: res || null }));
+    },
+    [evalOnDevice],
+  );
+
+  const fetchMedia = useCallback(
+    async (device: DevicePreset) => {
+      // 1) Same-origin sheets are scanned in-page via cssRules.
+      const expression =
+        `(() => { const out = new Map(); const add = (ct) => { if (ct && /width/i.test(ct)) { ` +
+        `for (const m of ct.matchAll(/(min|max)-width\\s*:\\s*([\\d.]+)(px|em|rem)/gi)) { ` +
+        `let v = parseFloat(m[2]); if (m[3].toLowerCase() !== 'px') v *= 16; v = Math.round(v); ` +
+        `const key = m[1].toLowerCase() + ':' + v; if (!out.has(key)) out.set(key, { dir: m[1].toLowerCase(), value: v }); } } }; ` +
+        `const scan = (rules) => { for (const r of rules) { let ct = ''; try { ct = r.conditionText || (r.media && r.media.mediaText) || ''; } catch (e) {} add(ct); ` +
+        `if (r.cssRules) { try { scan(r.cssRules); } catch (e) {} } } }; ` +
+        `const crossOrigin = []; ` +
+        `for (const sheet of document.styleSheets) { try { scan(sheet.cssRules); } catch (e) { ` +
+        `if (sheet.href) crossOrigin.push(sheet.href); } } ` +
+        `return { found: Array.from(out.values()), crossOrigin }; })()`;
+      const res = (await evalOnDevice(device.id, expression)) as {
+        found: { dir: 'min' | 'max'; value: number }[];
+        crossOrigin: string[];
+      } | null;
+            const found = new Map<string, { dir: 'min' | 'max'; value: number }>();
+      for (const bp of res?.found || []) found.set(`${bp.dir}:${bp.value}`, bp);
+      // 2) Cross-origin sheets throw on cssRules; refetch their text through
+      // the backend (no CORS there) and parse @media conditions from it.
+      const pageUrl = activeUrlRef.current || urlInput || '';
+      for (const href of (res?.crossOrigin || []).slice(0, 10)) {
+        try {
+          const abs = new URL(href, pageUrl || location.href).href;
+          const r = await fetch('/api/fetch-text', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: abs }),
+          });
+          const data = (await r.json()) as { ok: boolean; text: string };
+          if (!data.ok || !data.text) continue;
+          for (const m of data.text.matchAll(/@media([^{]*)/gi)) {
+            const ct = m[1];
+            for (const mm of ct.matchAll(/(min|max)-width\s*:\s*([\d.]+)(px|em|rem)/gi)) {
+              let v = parseFloat(mm[2]);
+              if (mm[3].toLowerCase() !== 'px') v *= 16;
+              v = Math.round(v);
+              const key = `${mm[1].toLowerCase()}:${v}`;
+              if (!found.has(key)) found.set(key, { dir: mm[1].toLowerCase() as 'min' | 'max', value: v });
+            }
+          }
+        } catch {
+          // unreachable CDN or network failure — skip, same as before
+        }
+      }
+      const merged = Array.from(found.values()).sort((a, b) => a.value - b.value).slice(0, 40);
+      setMediaData((prev) => ({ ...prev, [device.id]: merged }));
+    },
+    [evalOnDevice],
+  );
+
+  const mediaOnRef = useRef(mediaOn);
+  useEffect(() => {
+    mediaOnRef.current = mediaOn;
+  }, [mediaOn]);
+
+  // ---- Live Editor (element picker + inline CSS/text edits via /api/device/eval).
+  // A picked element gets a unique data-higen-edit marker attribute so later
+  // edits survive scrolling; edits are ephemeral by design (gone on reload).
+  const editModeRef = useRef(editMode);
+  useEffect(() => {
+    editModeRef.current = editMode;
+    if (!editMode) {
+      // leaving edit mode clears any selection
+      setSel((cur) => {
+        if (cur) {
+          void evalOnDevice(cur.deviceId, `document.querySelector('[data-higen-edit="${cur.marker}"]')?.removeAttribute('data-higen-edit')`);
+        }
+        return null;
+      });
+      setDtTree(null);
+      setDtDecls([]);
+      setDtComputed([]);
+    }
+  }, [editMode, evalOnDevice]);
+  const editMarkerSeq = useRef(0);
+
+  const closeEditor = useCallback(() => {
+    setSel((cur) => {
+      if (cur) {
+        void evalOnDevice(cur.deviceId, `document.querySelector('[data-higen-edit="${cur.marker}"]')?.removeAttribute('data-higen-edit')`);
+      }
+      return null;
+    });
+  }, [evalOnDevice]);
+
+  useEffect(() => {
+    if (!sel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeEditor();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sel, closeEditor]);
+
+  // ---- DevTools sidebar (Dot 13): DOM tree + per-declaration inline style
+  // editing. All reads/writes go through /api/device/eval; source of truth is
+  // the element's inline style attribute on the remote page.
+  const DT_PROPS = [
+    'display', 'position', 'width', 'height', 'margin', 'padding', 'border',
+    'font-size', 'font-weight', 'line-height', 'color', 'background-color',
+    'background', 'border-radius', 'opacity', 'overflow', 'flex-direction',
+    'justify-content', 'align-items', 'gap', 'z-index', 'box-shadow', 'transform',
+  ];
+  type DtDecl = { prop: string; value: string; on: boolean };
+  const parseCssDecls = (css: string): DtDecl[] =>
+    css
+      .split(/;(?![^(]*\))/)
+      .map((chunk) => chunk.trim())
+      .filter(Boolean)
+      .map((chunk) => {
+        const i = chunk.indexOf(':');
+        return i > 0
+          ? { prop: chunk.slice(0, i).trim(), value: chunk.slice(i + 1).trim(), on: true }
+          : { prop: chunk, value: '', on: false };
+      });
+  const declsToCss = (decls: DtDecl[]) =>
+    decls
+      .filter((d) => d.on && d.prop.trim())
+      .map((d) => `${d.prop.trim()}: ${d.value.trim()}`)
+      .join('; ');
+
+  const fetchDtTree = useCallback(
+    async (item: NonNullable<typeof sel>) => {
+      const m = JSON.stringify(item.marker);
+      const expression =
+        `(() => { document.querySelectorAll('[data-higen-node]').forEach((e) => e.removeAttribute('data-higen-node')); ` +
+        `const el = document.querySelector('[data-higen-edit=${m}]'); if (!el) return null; ` +
+        `const brief = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ` +
+        `(typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''); ` +
+        `const anc = []; const kids = []; let seq = 0; ` +
+        `let cur = el.parentElement; while (cur && cur !== document.documentElement && seq < 12) { const node = 'a' + (++seq); cur.setAttribute('data-higen-node', node); anc.push({ node, tag: brief(cur) }); cur = cur.parentElement; } anc.reverse(); ` +
+        `for (const c of el.children) { if (kids.length >= 30) break; const node = 'c' + (++seq); c.setAttribute('data-higen-node', node); kids.push({ node, tag: brief(c) }); } ` +
+        `return { anc, children: kids }; })()`;
+      const res = (await evalOnDevice(item.deviceId, expression)) as {
+        anc: { node: string; tag: string }[];
+        children: { node: string; tag: string }[];
+      } | null;
+      setDtTree(res);
+    },
+    [evalOnDevice],
+  );
+
+  const fetchDtStyles = useCallback(
+    async (item: NonNullable<typeof sel>) => {
+      const m = JSON.stringify(item.marker);
+      const props = JSON.stringify(DT_PROPS);
+      const expression =
+        `(() => { const el = document.querySelector('[data-higen-edit=${m}]'); if (!el) return null; ` +
+        `const cs = getComputedStyle(el); const props = ${props}; ` +
+        `return { css: el.getAttribute('style') || '', computed: props.map((p) => [p, cs.getPropertyValue(p)]) }; })()`;
+      const res = (await evalOnDevice(item.deviceId, expression)) as {
+        css: string;
+        computed: [string, string][];
+      } | null;
+      if (!res) {
+        setDtDecls([]);
+        setDtComputed([]);
+        return;
+      }
+      setDtDecls(parseCssDecls(res.css));
+      setDtComputed(res.computed);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [evalOnDevice],
+  );
+
+  const pickElement = useCallback(
+    async (device: DevicePreset, x: number, y: number) => {
+      const marker = `higen-${++editMarkerSeq.current}`;
+      const expression =
+        `(() => { const el = document.elementFromPoint(${x}, ${y}); if (!el || el === document.documentElement || el === document.body) return null; ` +
+        `el.setAttribute('data-higen-edit', '${marker}'); ` +
+        `const r = el.getBoundingClientRect(); ` +
+        `const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; ` +
+        `const selector = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls; ` +
+        `return { marker: '${marker}', selector, rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }, ` +
+        `tag: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls, ` +
+        `origCss: el.getAttribute('style') || '', ` +
+        `origText: el.children.length === 0 ? el.textContent : null, hasChildren: el.children.length > 0 }; })()`;
+      const res = (await evalOnDevice(device.id, expression)) as {
+        marker: string;
+        selector: string;
+        rect: { x: number; y: number; w: number; h: number };
+        tag: string;
+        origCss: string;
+        origText: string | null;
+        hasChildren: boolean;
+      } | null;
+      if (!res) return;
+      const item = { deviceId: device.id, ...res };
+      setSel(item);
+      setEditTextDraft(res.origText ?? '');
+      void fetchDtTree(item);
+      void fetchDtStyles(item);
+    },
+    [evalOnDevice, fetchDtTree, fetchDtStyles],
+  );
+
+  // Apply the current declaration list to the remote element's inline style.
+  // DevTools-style: every toggle/edit/delete/add applies immediately.
+  const applyDecls = useCallback(
+    async (next: DtDecl[]) => {
+      setDtDecls(next);
+      if (!sel) return;
+      const styleStr = declsToCss(next);
+      const expression =
+        `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
+        `el.setAttribute('style', ${JSON.stringify(styleStr)}); return true; })()`;
+      const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
+      if (ok) nudge(sel.deviceId);
+      else showToast(`${sel.tag}: ${t.dtLost}`);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sel, evalOnDevice, nudge, showToast],
+  );
+
+  const applyText = useCallback(async () => {
+    if (!sel || sel.origText === null) return;
+    const expression =
+      `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
+      `el.textContent = ${JSON.stringify(editTextDraft)}; return true; })()`;
+    const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
+    if (ok) nudge(sel.deviceId);
+  }, [sel, editTextDraft, evalOnDevice, nudge]);
+
+  const resetEdits = useCallback(async () => {
+    if (!sel) return;
+    const expression =
+      `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
+      `el.setAttribute('style', ${JSON.stringify(sel.origCss)}); ` +
+      (sel.origText !== null ? `el.textContent = ${JSON.stringify(sel.origText)}; ` : '') +
+      `return true; })()`;
+    const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
+    if (ok) {
+      setEditTextDraft(sel.origText ?? '');
+      setDtDecls(parseCssDecls(sel.origCss));
+      nudge(sel.deviceId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, evalOnDevice, nudge]);
+
+  // Click a node in the Elements tree: move the edit marker onto that node and
+  // make it the new selection.
+  const selectNode = useCallback(
+    async (nodeId: string) => {
+      if (!sel) return;
+      const marker = `higen-${++editMarkerSeq.current}`;
+      const expression =
+        `(() => { const el = document.querySelector('[data-higen-node="${nodeId}"]'); if (!el) return null; ` +
+        `el.removeAttribute('data-higen-node'); el.setAttribute('data-higen-edit', '${marker}'); ` +
+        `const r = el.getBoundingClientRect(); ` +
+        `const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; ` +
+        `const selector = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls; ` +
+        `return { marker: '${marker}', selector, rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }, ` +
+        `tag: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls, ` +
+        `origCss: el.getAttribute('style') || '', ` +
+        `origText: el.children.length === 0 ? el.textContent : null, hasChildren: el.children.length > 0 }; })()`;
+      const res = (await evalOnDevice(sel.deviceId, expression)) as Omit<EditSel, 'deviceId'> | null;
+      if (!res) return;
+      const item: EditSel = { deviceId: sel.deviceId, ...res };
+      setSel(item);
+      setEditTextDraft(res.origText ?? '');
+      void fetchDtTree(item);
+      void fetchDtStyles(item);
+    },
+    [sel, evalOnDevice, fetchDtTree, fetchDtStyles],
+  );
+
+  const copyCss = useCallback(() => {
+    if (!sel) return;
+    const css = `${sel.selector} {\n${dtDecls
+      .filter((d) => d.on && d.prop.trim())
+      .map((d) => `  ${d.prop.trim()}: ${d.value.trim()};`)
+      .join('\n')}\n}`;
+    void navigator.clipboard.writeText(css);
+    showToast(t.dtCopied);
+  }, [sel, dtDecls, showToast, t]);
+
+  // Cross-device style application: the selector captured at pick time
+  // (tag#id.class) is matched on every other device and the same inline CSS is
+  // set on the first match. Best-effort — layouts differ, ids may not exist.
+  const applyStyleToAll = useCallback(async () => {
+    if (!sel) return;
+    const sel2 = JSON.stringify(sel.selector);
+    const css2 = JSON.stringify(declsToCss(dtDecls));
+    let applied = 0;
+    for (const d of devicesRef.current) {
+      if (d.id === sel.deviceId) continue;
+      const expression =
+        `(() => { const el = document.querySelector(${sel2}); if (!el) return false; el.setAttribute('style', ${css2}); return true; })()`;
+      if ((await evalOnDevice(d.id, expression)) === true) {
+        applied++;
+        nudge(d.id);
+      }
+    }
+    showToast(`${t.editApplyAll}: ${applied}/${devicesRef.current.length - 1}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, dtDecls, evalOnDevice, nudge, showToast, t]);
+
+  const connect = useCallback(
+    (device: DevicePreset, url: string, engineOverride?: 'chromium' | 'firefox' | 'webkit') => {
+      socketsRef.current[device.id]?.close();
+      const oldTmr = errorTimersRef.current[device.id];
+      if (oldTmr) clearTimeout(oldTmr);
+      errorTimersRef.current[device.id] = null;
+      patchState(device.id, { error: null, connecting: false });
+      const wsUrl =
+        `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?` +
+        new URLSearchParams({
+          sessionId: sessionId.current,
+          deviceId: device.id,
+          width: String(device.width),
+          height: String(device.height),
+          dpr: String(device.dpr),
+          mobile: device.type === 'mobile' ? '1' : '0',
+          tablet: device.type === 'tablet' ? '1' : '0',
+          kb: String(device.keyboardHeight),
+          browser: engineOverride || browserEngines[device.id] || 'chromium',
+        });
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      socketsRef.current[device.id] = ws;
+      let opened = false;
+      const requestOpen = () => {
+        if (opened || !url || ws.readyState !== WebSocket.OPEN) return;
+        opened = true;
+        if (visibilityRef.current[device.id] === false) {
+          ws.send(JSON.stringify({ type: 'visibility', visible: false }));
+        }
+        // Re-apply per-device emulation prefs after a reconnect.
+        const prefs = statesRef.current[device.id] || initialDeviceState;
+        if (prefs.rotated) ws.send(JSON.stringify({ type: 'rotate', rotated: true }));
+        if (prefs.colorScheme !== 'auto') {
+          ws.send(JSON.stringify({ type: 'colorScheme', scheme: prefs.colorScheme }));
+        }
+        if (prefs.network !== 'online') {
+          ws.send(JSON.stringify({ type: 'network', profile: prefs.network }));
+        }
+        ws.send(JSON.stringify({ type: 'open', url }));
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') {
+          const buf = ev.data as ArrayBuffer;
+          if (workerRef.current) {
+            workerRef.current.postMessage({ type: 'frame', deviceId: device.id, buffer: buf }, [buf]);
+          } else {
+            void paintFrameFallback(device.id, buf);
+          }
+          // Streaming flags change rarely — patching state on every frame would
+          // re-render the whole panel tree at the frame rate and jank the UI
+          // exactly when the keyboard transition needs the main thread.
+          const st = statesRef.current[device.id] || initialDeviceState;
+          if (!st.streaming || st.loading || st.paused || st.error || st.connecting) {
+            const tmr = errorTimersRef.current[device.id];
+            if (tmr) {
+              clearTimeout(tmr);
+              errorTimersRef.current[device.id] = null;
+            }
+            patchState(device.id, { streaming: true, loading: false, paused: false, error: null, connecting: false });
+          }
+          return;
+        }
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (msg.type === 'ready') requestOpen();
+        else if (msg.type === 'meta') {
+          const loading = msg.loading === true;
+          const paused = msg.paused === true;
+          patchState(device.id, { loading, paused, title: String(msg.title || '') });
+          if (loading) setSel(null);
+          if (!loading && mediaOnRef.current) fetchMedia(device);
+        } else if (msg.type === 'keyboard') {
+          // Server-owned state (probe-driven): apply locally, never echo back —
+          // an echo made the server resize after the probe, in a round trip that
+          // lagged the page and fought the user's KB On/Off button.
+          patchState(device.id, {
+            keyboardOpen: msg.open === true,
+            inputType: String(msg.inputType || 'text'),
+            enterKeyHint: String(msg.enterKeyHint || 'enter'),
+          });
+        } else if (msg.type === 'warning') {
+          showToast(`${device.name}: ${String(msg.message)}`);
+        } else if (msg.type === 'error') {
+          patchState(device.id, { error: String(msg.message), loading: false });
+        }
+      };
+      ws.onclose = () => patchState(device.id, { streaming: false });
+      ws.onerror = () => {
+        // Never show a hard error while the socket may still recover: show the
+        // loading spinner with a Rerun button, and only report failure after 25s.
+        patchState(device.id, { error: null, connecting: true });
+        const prev = errorTimersRef.current[device.id];
+        if (prev) clearTimeout(prev);
+        errorTimersRef.current[device.id] = setTimeout(() => {
+          errorTimersRef.current[device.id] = null;
+          const st = statesRef.current[device.id] || initialDeviceState;
+          if (!st.streaming) {
+            patchState(device.id, { connecting: false, error: 'Backend unreachable. Is `npm run dev` running?' });
+          }
+        }, 25000);
+      };
+    },
+    [paintFrameFallback, patchState, showToast, fetchMedia, browserEngines],
+  );
+
+  const loadAll = useCallback(
+    async (rawInput?: string) => {
+      let target: string;
+      try {
+        target = normalizeUrl(rawInput ?? urlInput);
+      } catch (err) {
+        showToast(`${t.invalidUrl}${(err as Error).message}`);
+        return;
+      }
+      setUrlInput(target);
+      localStorage.setItem('higen-url', target);
+      setUrlHistory((prev) => {
+        const next = [target, ...prev.filter((u) => u !== target)].slice(0, 8);
+        localStorage.setItem('higen-url-history', JSON.stringify(next));
+        return next;
+      });
+      setActiveUrl(target);
+      setStates(Object.fromEntries(devices.map((d) => [d.id, initialDeviceState])));
+      for (const device of devices) connect(device, target);
+    },
+    [connect, devices, showToast, t, urlInput],
+  );
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((d) => setLimit(d.maxDevices || 6))
+      .catch(() => {});
+  }, []);
+
+  useEffect(
+    () => () => {
+      for (const [id, ws] of Object.entries(socketsRef.current)) {
+        ws?.close();
+        fetch(`/api/device?sessionId=${sessionId.current}&deviceId=${id}`, { method: 'DELETE' }).catch(() => {});
+      }
+    },
+    [],
+  );
+
+  const cleanupDeviceClient = (id: string) => {
+    const tmr = errorTimersRef.current[id];
+    if (tmr) clearTimeout(tmr);
+    errorTimersRef.current[id] = null;
+    socketsRef.current[id]?.close();
+    delete socketsRef.current[id];
+    delete rendererRefs.current[id];
+    workerRef.current?.postMessage({ type: 'drop', deviceId: id });
+    return fetch(`/api/device?sessionId=${sessionId.current}&deviceId=${id}`, { method: 'DELETE' }).catch(() => {});
+  };
+
+  const switchBrowser = useCallback((device: DevicePreset, engine: 'chromium' | 'firefox' | 'webkit') => {
+    const current = browserEngines[device.id] || 'chromium';
+    if (current === engine) return;
+    setBrowserEngines((prev) => ({ ...prev, [device.id]: engine }));
+    const targetUrl = activeUrlRef.current;
+    void (async () => {
+      await cleanupDeviceClient(device.id);
+      if (targetUrl) connect(device, targetUrl, engine);
+    })();
+  }, [browserEngines, connect]);
+
+  const toggleDevice = (device: DevicePreset) => {
+    setDevices((prev) => {
+      const exists = prev.some((d) => d.id === device.id);
+      if (exists) {
+        cleanupDeviceClient(device.id);
+        return prev.filter((d) => d.id !== device.id);
+      }
+      if (prev.length >= limit) {
+        showToast(t.deviceLimit.replace('{limit}', String(limit)));
+        return prev;
+      }
+      const next = [...prev, device];
+      if (activeUrl) setTimeout(() => connect(device, activeUrl), 0);
+      return next;
+    });
+  };
+
+  const removeDevice = (id: string) => {
+    cleanupDeviceClient(id);
+    setDevices((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const [customDraft, setCustomDraft] = useState({
+    name: '',
+    width: 390,
+    height: 844,
+    dpr: 3,
+    type: 'mobile' as 'mobile' | 'tablet' | 'desktop',
+  });
+
+  const addCustomDevice = () => {
+    const device = makeCustomDevice(customDraft);
+    setCustomDevices((prev) => [...prev, device]);
+    toggleDevice(device);
+    setShowCustomForm(false);
+    setCustomDraft((d) => ({ ...d, name: '' }));
+  };
+
+  const removeCustomDevice = (id: string) => {
+    if (devices.some((d) => d.id === id)) cleanupDeviceClient(id);
+    setDevices((prev) => prev.filter((d) => d.id !== id));
+    setCustomDevices((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  // Persist the current workspace to .higen.json (next to package.json) so the
+  // whole team can commit and reuse it.
+  const saveWorkspace = () => {
+    fetch('/api/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        url: activeUrl || urlInput,
+        devices: devices.map((d) => d.id),
+        customDevices,
+        sync: syncMode,
+        layout,
+        theme,
+      }),
+    })
+      .then((r) => (r.ok ? showToast(t.saved) : showToast(t.couldNotSave)))
+      .catch(() => showToast(t.couldNotSave));
+  };
+
+  const getViewportHeight = (device: DevicePreset) => {
+    const eff = effDevice(device);
+    const st = states[device.id] || initialDeviceState;
+    return st.keyboardOpen && device.keyboardHeight > 0
+      ? Math.max(200, eff.height - device.keyboardHeight)
+      : eff.height;
+  };
+
+  const toViewport = (device: DevicePreset, canvas: HTMLCanvasElement, ev: { clientX: number; clientY: number }) => {
+    const eff = effDevice(device);
+    const rect = canvas.getBoundingClientRect();
+    const vh = getViewportHeight(device);
+    const x = ((ev.clientX - rect.left) / rect.width) * eff.width;
+    const y = ((ev.clientY - rect.top) / rect.height) * vh;
+    return {
+      x: Math.max(0, Math.min(eff.width, Math.round(x))),
+      y: Math.max(0, Math.min(vh, Math.round(y))),
+    };
+  };
+
+  // Mirrored interactions work on relative positions: a click at (30%, 20%) of
+  // the source viewport maps to the same relative point on every other device,
+  // because absolute pixel coordinates from a phone land on the wrong element
+  // on a desktop-sized page.
+  const mirrorClick = (device: DevicePreset, x: number, y: number) => {
+    const eff = effDevice(device);
+    const vh = Math.max(1, getViewportHeight(device));
+    const px = x / eff.width;
+    const py = y / vh;
+    for (const d of devicesRef.current) {
+      if (d.id === device.id) continue;
+      const dEff = effDevice(d);
+      const dVh = Math.max(1, getViewportHeight(d));
+      const nx = Math.max(0, Math.min(dEff.width, Math.round(px * dEff.width)));
+      const ny = Math.max(0, Math.min(dVh, Math.round(py * dVh)));
+      sendEvent(d.id, { kind: 'down', x: nx, y: ny, button: 'left' });
+      sendEvent(d.id, { kind: 'up', x: nx, y: ny, button: 'left' });
+    }
+  };
+
+  const handlePointer = (device: DevicePreset, kind: 'mouse' | 'down' | 'up') => (ev: React.MouseEvent) => {
+    const canvas = canvasRefs.current[device.id];
+    if (!canvas) return;
+    ev.preventDefault();
+    // Live edit mode captures hover/clicks: hover highlights, click selects.
+    // Wheel still scrolls the page normally.
+    if (editModeRef.current) {
+      const { x, y } = toViewport(device, canvas, ev);
+      if (kind === 'mouse') {
+        void probeMeasure(device, x, y);
+      } else if (kind === 'down') {
+        void pickElement(device, x, y);
+      }
+      return;
+    }
+    if (kind === 'down') canvas.focus();
+    const { x, y } = toViewport(device, canvas, ev);
+    const button = ev.button === 2 ? 'right' : ev.button === 1 ? 'middle' : 'left';
+    // buttons keeps drag-selection alive across mousemove (button held),
+    // clickCount (React .detail) enables native double-click word selection.
+    sendEvent(device.id, {
+      kind,
+      x,
+      y,
+      button,
+      buttons: ev.buttons,
+      ...(kind !== 'mouse' ? { clickCount: Math.max(1, ev.detail || 1) } : {}),
+    });
+    // Hover sync: relay a plain move (no button held) at the same relative point
+    // so :hover styles and tooltips react on every panel, like Responsively.
+    if (kind === 'mouse' && ev.buttons === 0 && syncMode !== 'off') {
+      const now = Date.now();
+      if (now - (lastHoverSend.current[device.id] || 0) > 60) {
+        lastHoverSend.current[device.id] = now;
+        const srcEff = effDevice(device);
+        const srcVh = Math.max(1, getViewportHeight(device));
+        const rx = x / srcEff.width;
+        const ry = y / srcVh;
+        for (const d of devicesRef.current) {
+          if (d.id === device.id) continue;
+          const dEff = effDevice(d);
+          const dVh = Math.max(1, getViewportHeight(d));
+          sendEvent(d.id, {
+            kind: 'mouse',
+            x: Math.max(0, Math.min(dEff.width, Math.round(rx * dEff.width))),
+            y: Math.max(0, Math.min(dVh, Math.round(ry * dVh))),
+            buttons: 0,
+          });
+        }
+      }
+    }
+    if (measureOn && kind === 'mouse') {
+      void probeMeasure(device, x, y);
+    }
+    if (kind === 'up' && syncMode === 'click-scroll' && button === 'left') {
+      mirrorClick(device, x, y);
+    }
+  };
+
+  const setCanvasRef = useCallback(
+    (deviceId: string) => (el: HTMLCanvasElement | null) => {
+      canvasRefs.current[deviceId] = el;
+      if (!el) delete rendererRefs.current[deviceId];
+    },
+    [],
+  );
+
+  const setFrameRef = useCallback(
+    (deviceId: string) => (el: HTMLDivElement | null) => {
+      frameRefs.current[deviceId] = el;
+    },
+    [],
+  );
+
+  const setScalerRef = useCallback(
+    (deviceId: string) => (el: HTMLDivElement | null) => {
+      scalerRefs.current[deviceId] = el;
+    },
+    [],
+  );
+
+  // transform: scale does not shrink the layout box, so the outer frame needs an
+  // explicit height = unscaled content height x zoom. The observer reports the
+  // unscaled height whenever content changes (keyboard toggle, rotate, label).
+  useEffect(() => {
+    const ro = new ResizeObserver((entries) => {
+      setFrameHeights((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const e of entries) {
+          const el = e.target as HTMLElement;
+          const id = el.dataset.deviceId;
+          if (id && next[id] !== el.offsetHeight) {
+            next[id] = el.offsetHeight;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+    for (const el of Object.values(scalerRefs.current)) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  }, [devices]);
+
+  const handleWheel = (device: DevicePreset) => (ev: React.WheelEvent) => {
+    const canvas = canvasRefs.current[device.id];
+    if (!canvas) return;
+    const { x, y } = toViewport(device, canvas, ev);
+    sendEvent(device.id, { kind: 'wheel', x, y, dx: ev.deltaX, dy: ev.deltaY });
+    if (syncMode !== 'off') {
+      const now = Date.now();
+      if (now - (lastScrollSend.current[device.id] || 0) > 80) {
+        lastScrollSend.current[device.id] = now;
+        isSyncing.current = true;
+        sendToAll({ kind: 'wheel', x, y, dx: ev.deltaX, dy: ev.deltaY }, device.id);
+        setTimeout(() => (isSyncing.current = false), 120);
+      }
+    }
+  };
+
+  const keyToPlaywright = (ev: React.KeyboardEvent): string | null => {
+    if (ev.key.length === 1) return ev.key;
+    const map: Record<string, string> = {
+      Enter: 'Enter',
+      Backspace: 'Backspace',
+      Tab: 'Tab',
+      Escape: 'Escape',
+      ArrowUp: 'ArrowUp',
+      ArrowDown: 'ArrowDown',
+      ArrowLeft: 'ArrowLeft',
+      ArrowRight: 'ArrowRight',
+      Delete: 'Delete',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'PageUp',
+      PageDown: 'PageDown',
+    };
+    return map[ev.key] || null;
+  };
+
+  const handleKey = (device: DevicePreset) => (ev: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.nativeEvent.isComposing) return;
+    const key = keyToPlaywright(ev);
+    if (!key) return;
+    ev.preventDefault();
+    if (key.length === 1 && key.charCodeAt(0) > 0x7f) {
+      // Non-ASCII characters (Vietnamese, German umlauts, CJK, ...) cannot go
+      // through keyboard.press — insertText handles any Unicode.
+      sendEvent(device.id, { kind: 'type', text: key });
+      if (syncMode === 'click-scroll') sendToAll({ kind: 'type', text: key }, device.id);
+      return;
+    }
+    sendEvent(device.id, { kind: 'key', action: 'press', key });
+    if (syncMode === 'click-scroll') sendToAll({ kind: 'key', action: 'press', key }, device.id);
+  };
+
+  const fitZoom = () => {
+    const area = previewAreaRef.current;
+    if (!area) return;
+    // Frame widths + bezel/label allowance, scaled so every panel fits in one row.
+    const total = devicesRef.current.reduce((sum, d) => sum + effDevice(d).width + 40, 0);
+    if (total <= 0) return;
+    const scale = Math.min(1.6, (area.clientWidth - 60) / total);
+    setZoom(Math.max(0.2, Math.round(scale * 100) / 100));
+  };
+
+  const kbCommon: KbLang | 'mixed' =
+    devices.length === 0 ? 'en' : devices.every((d) => deviceKbLang(d.id) === deviceKbLang(devices[0].id))
+      ? deviceKbLang(devices[0].id)
+      : 'mixed';
+
+
+  const runQualityAudit = useCallback(async () => {
+    const target = activeUrlRef.current || urlInput;
+    if (!target.trim()) { setQualityError('Enter a website URL first.'); return; }
+    if (!qualityEngines.length) { setQualityError('Select at least one browser.'); return; }
+    setQualityBusy(true);
+    setQualityError(null);
+    setQualityReport(null);
+    try {
+      const response = await fetch('/api/quality/run', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: target, engines: qualityEngines, widths: [320,360,375,390,414,480,576,640,768,820,1024,1280,1366,1440,1920] }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Quality audit failed.');
+      setQualityReport(data);
+      setAgentMessages([{ role:'assistant', text:`Audit completed for ${data.url}. I found ${data.summary.reduce((n: number, r: any) => n + (r.overflow?.length || 0) + (r.overlap?.length || 0) + (r.covered?.length || 0) + (r.blocked?.length || 0) + (r.navigationDifferences?.length || 0) + (r.clipped?.length || 0) + (r.consoleErrors?.length || 0) + (r.pageErrors?.length || 0), 0)} issue signals. Ask me about a browser difference or a specific finding.` }]);
+    } catch (err) {
+      setQualityError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQualityBusy(false);
+    }
+  }, [urlInput, qualityEngines]);
+
+  const sendAgentMessage = useCallback(async () => {
+    const message = agentInput.trim();
+    if (!message || agentBusy) return;
+    setAgentMessages(prev => [...prev, { role:'user', text:message }]);
+    setAgentInput('');
+    setAgentBusy(true);
+    try {
+      const response = await fetch('/api/agent/chat', {
+        method:'POST', headers:{'content-type':'application/json'},
+        body:JSON.stringify({ message, report:qualityReport ? { url:qualityReport.url, summary:qualityReport.summary } : null }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Agent request failed.');
+      setAgentMessages(prev => [...prev, { role:'assistant', text:data.answer || 'No answer returned.' }]);
+    } catch (err) {
+      setAgentMessages(prev => [...prev, { role:'assistant', text:`Agent error: ${err instanceof Error ? err.message : String(err)}` }]);
+    } finally { setAgentBusy(false); }
+  }, [agentInput, agentBusy, qualityReport]);
+
+  const navAction = (action: 'back' | 'forward' | 'reload') => {    sendToAll({ kind: action });
+    setStates((prev) => {
+      const next = { ...prev };
+      for (const d of devices) next[d.id] = { ...(next[d.id] || initialDeviceState), loading: true };
+      return next;
+    });
+  };
+
+  return (
+    <div className="app-shell">
+      {!toolbarHidden ? (
+        <div className="toolbar">
+          <button type="button" className="btn-back" onClick={onBack}>
+            <IconChevronsLeft />
+            <span>{t.back}</span>
+          </button>
+          <div className="nav-group">
+            <button type="button" onClick={() => navAction('back')} data-tip="Back">
+              <IconChevronLeft />
+            </button>
+            <button type="button" onClick={() => navAction('forward')} data-tip="Forward">
+              <IconChevronRight />
+            </button>
+            <button type="button" onClick={() => navAction('reload')} data-tip="Reload all">
+              <IconReload />
+            </button>
+          </div>
+          <input
+            className="url-input"
+            type="text"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="http://localhost:3000"
+            onKeyDown={(e) => e.key === 'Enter' && loadAll()}
+            list="url-suggestions"
+          />
+          <datalist id="url-suggestions">
+            {['http://localhost:3000', 'http://localhost:5173', 'http://localhost:8080']
+              .filter((u) => !urlHistory.includes(u))
+              .concat(urlHistory)
+              .map((u) => (
+                <option key={u} value={u} />
+              ))}
+          </datalist>
+          <button type="button" className="btn-load" onClick={() => loadAll()}>
+            {t.loadAll}
+          </button>
+          <button type="button" className={`quality-launch${qualityOpen ? ' active' : ''}`} onClick={() => setQualityOpen(v => !v)} title="Cross-browser, responsive and accessibility audit">
+            <span aria-hidden="true">✦</span> Quality Lab
+          </button>
+
+          <div className="device-menu-wrap" ref={deviceMenuRef}>
+            <button
+              type="button"
+              className={`icon-btn toggle${devicesOpen ? ' on' : ''}`}
+              onClick={() => setDevicesOpen((v) => !v)}
+              data-tip="Select devices"
+            >
+              <IconDevices />
+              <span>{t.devices} ({devices.length}/{limit})</span>
+            </button>
+            {devicesOpen && (
+              <div className="device-popover">
+                {DEVICE_GROUPS.map((group) => (
+                  <div key={group.label} className="device-group">
+                    <span className="device-group-label">{group.label}</span>
+                    <div className="device-group-items">
+                      {DEVICE_PRESETS.filter((d) => group.family.includes(d.family)).map((device) => {
+                        const isActive = devices.some((d) => d.id === device.id);
+                        return (
+                          <button
+                            key={device.id}
+                            type="button"
+                            className={`device-btn${isActive ? ' active' : ''}`}
+                            onClick={() => toggleDevice(device)}
+                          >
+                            {device.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {customDevices.length > 0 && (
+                  <div className="device-group">
+                    <span className="device-group-label">{t.custom}</span>
+                    <div className="device-group-items">
+                      {customDevices.map((device) => {
+                        const isActive = devices.some((d) => d.id === device.id);
+                        return (
+                          <span key={device.id} className="device-btn-wrap">
+                            <button
+                              type="button"
+                              className={`device-btn${isActive ? ' active' : ''}`}
+                              onClick={() => toggleDevice(device)}
+                            >
+                              {device.name}
+                            </button>
+                            <button
+                              type="button"
+                              className="device-btn-remove"
+                              data-tip={t.deleteCustom}
+                              aria-label={`${t.deleteCustom} ${device.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeCustomDevice(device.id);
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="device-group">
+                  <span className="device-group-label">{t.customDevice}</span>
+                  {showCustomForm ? (
+                    <div className="custom-device-form">
+                      <input
+                        type="text"
+                        placeholder={t.name}
+                        value={customDraft.name}
+                        onChange={(e) => setCustomDraft({ ...customDraft, name: e.target.value })}
+                      />
+                      <div className="custom-device-grid">
+                        <label>
+                          W
+                          <input
+                            type="number"
+                            min={200}
+                            max={2560}
+                            value={customDraft.width}
+                            onChange={(e) => setCustomDraft({ ...customDraft, width: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label>
+                          H
+                          <input
+                            type="number"
+                            min={200}
+                            max={2560}
+                            value={customDraft.height}
+                            onChange={(e) => setCustomDraft({ ...customDraft, height: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label>
+                          DPR
+                          <input
+                            type="number"
+                            min={1}
+                            max={4}
+                            step={0.5}
+                            value={customDraft.dpr}
+                            onChange={(e) => setCustomDraft({ ...customDraft, dpr: Number(e.target.value) })}
+                          />
+                        </label>
+                      </div>
+                      <div className="custom-device-grid">
+                        <select
+                          value={customDraft.type}
+                          onChange={(e) =>
+                            setCustomDraft({ ...customDraft, type: e.target.value as typeof customDraft.type })
+                          }
+                        >
+                          <option value="mobile">{t.mobile}</option>
+                          <option value="tablet">{t.tablet}</option>
+                          <option value="desktop">{t.desktop}</option>
+                        </select>
+                      </div>
+                      <div className="custom-device-actions">
+                        <button type="button" className="btn-load" onClick={addCustomDevice}>
+                          {t.add}
+                        </button>
+                        <button type="button" onClick={() => setShowCustomForm(false)}>
+                          {t.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" className="device-btn custom-device-add" onClick={() => setShowCustomForm(true)}>
+                      <IconPlus size={12} />
+                      <span>{t.addDevice}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="lang-menu" ref={langMenuRef}>
+            <button
+              type="button"
+              className="lang-btn toolbar-lang"
+              aria-haspopup="listbox"
+              onClick={() => setKbdMenuOpen((v) => !v)}
+              data-tip="Keyboard language (applies to all devices)"
+            >
+              <IconKeyboard aria-hidden="true" className="kb-icon" />
+              <span className="lang-code">
+                {kbCommon === 'mixed' ? t.kbdMixed : kbCommon.toUpperCase()}
+              </span>
+            </button>
+            {kbdMenuOpen && (
+              <div className="lang-dropdown" role="listbox">
+                {(['en', 'vi', 'de', 'zh'] as KbLang[]).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    role="option"
+                    aria-selected={kbCommon === code}
+                    className={kbCommon === code ? 'active' : ''}
+                    onClick={() => {
+                      setAllKbLang(code);
+                      setKbdMenuOpen(false);
+                    }}
+                  >
+                    <span aria-hidden="true">{KB_LANG_META[code].flag}</span> {KB_LANG_META[code].label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lang-menu" ref={langMenuRef}>
+            <button
+              type="button"
+              className={`lang-btn toolbar-lang${langOpen ? ' open' : ''}`}
+              aria-haspopup="listbox"
+              aria-expanded={langOpen}
+              onClick={() => setLangOpen((v) => !v)}
+              data-tip="Language"
+            >
+              <span aria-hidden="true">{LANGS.find((l) => l.code === lang)!.flag}</span>
+              <span className="lang-code">{lang.toUpperCase()}</span>
+            </button>
+            {langOpen && (
+              <div className="lang-dropdown" role="listbox">
+                {LANGS.map((l) => (
+                  <button
+                    key={l.code}
+                    type="button"
+                    role="option"
+                    aria-selected={l.code === lang}
+                    className={l.code === lang ? 'active' : ''}
+                    onClick={() => {
+                      setLang(l.code);
+                      setLangOpen(false);
+                    }}
+                  >
+                    <span aria-hidden="true">{l.flag}</span> {l.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={saveWorkspace}
+            data-tip="Save workspace (devices, custom devices, URL) to .higen.json"
+          >
+            <IconSave />
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn toggle${measureOn ? ' on' : ''}`}
+            onClick={() => setMeasureOn((v) => !v)}
+            data-tip={t.measure}
+          >
+            <IconRuler />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn toggle${mediaOn ? ' on' : ''}`}
+            onClick={() => {
+              const next = !mediaOn;
+              setMediaOn(next);
+              if (next) for (const d of devicesRef.current) void fetchMedia(d);
+            }}
+            data-tip={t.mediaBar}
+          >
+            <IconMedia />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn toggle${editMode ? ' on' : ''}`}
+            onClick={() => setEditMode((v) => !v)}
+            data-tip={t.liveEdit}
+          >
+            <IconEdit />
+          </button>
+
+          <div className="segmented" data-tip="Panel sync">
+            {(['off', 'scroll', 'click-scroll'] as SyncMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={syncMode === mode ? 'active' : ''}
+                onClick={() => setSyncMode(mode)}
+                data-tip={mode === 'off' ? 'Sync off' : mode === 'scroll' ? 'Scroll sync' : 'Click + scroll sync'}
+              >
+                {mode === 'off' ? <IconUnlink /> : mode === 'scroll' ? <IconArrowsVertical /> : <IconCursorClick />}
+              </button>
+            ))}
+          </div>
+          <div className="segmented zoom-group" data-tip="Workspace zoom">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
+              data-tip="Zoom out"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              className={zoom === 1 ? 'active' : ''}
+              onClick={() => setZoom(1)}
+              data-tip="Reset zoom (100%)"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))}
+              data-tip="Zoom in"
+            >
+              +
+            </button>
+            <button type="button" onClick={fitZoom} data-tip="Fit all devices to the screen">
+              {t.fit}
+            </button>
+          </div>
+          <div className="segmented" data-tip="Workspace layout">
+            {(['wrap', 'row', 'grid'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={layout === mode ? 'active' : ''}
+                onClick={() => setLayout(mode)}
+              >
+                {mode === 'wrap' ? t.wrap : mode === 'row' ? t.row : t.grid}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            data-tip="Toggle theme"
+          >
+            {theme === 'dark' ? <IconSun /> : <IconMoon />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn toggle"
+            onClick={() => {
+              setDevicesOpen(false);
+              setToolbarHidden(true);
+            }}
+            data-tip="Hide toolbar (H)"
+          >
+            <IconEyeOff />
+          </button>
+        </div>
+      ) : (
+        <div className="toolbar-pill">
+          <button type="button" onClick={() => setToolbarHidden(false)} data-tip="Show toolbar (H)">
+            Show Bar (H)
+          </button>
+          <button type="button" onClick={() => navAction('reload')} data-tip="Reload all">
+            <IconReload />
+          </button>
+        </div>
+      )}
+
+      {qualityOpen && (
+        <section className="quality-drawer" aria-label="Higen Quality Lab">
+          <header className="quality-head">
+            <div><span className="quality-eyebrow">HIGEN / QUALITY LAB</span><h2>Cross-browser diagnostics</h2><p>Run the same page in Chromium, Firefox and WebKit, then stress-test responsive widths and accessibility.</p></div>
+            <button type="button" className="quality-close" onClick={() => setQualityOpen(false)} aria-label="Close Quality Lab">×</button>
+          </header>
+          <div className="quality-controls">
+            <div className="quality-engine-picks">
+              {([{id:'chrome',label:'Chrome'},{id:'firefox',label:'Firefox'},{id:'webkit',label:'Safari / WebKit'}]).map(engine => (
+                <label key={engine.id} className="quality-engine"><input type="checkbox" checked={qualityEngines.includes(engine.id)} onChange={e => setQualityEngines(prev => e.target.checked ? [...prev,engine.id] : prev.filter(x=>x!==engine.id))}/><span>{engine.label}</span></label>
+              ))}
+            </div>
+            <button type="button" className="quality-run" onClick={runQualityAudit} disabled={qualityBusy}>{qualityBusy ? 'Testing browsers…' : 'Run full audit'}</button>
+          </div>
+          {qualityBusy && <div className="quality-progress"><span /></div>}
+          {qualityError && <p className="quality-error" role="alert">{qualityError}</p>}
+          {qualityReport && <>
+            <div className="quality-summary-grid">
+              {qualityReport.summary.map((r: any) => {
+                const count=(r.overflow?.length||0)+(r.overlap?.length||0)+(r.covered?.length||0)+(r.blocked?.length||0)+(r.navigationDifferences?.length||0)+(r.clipped?.length||0)+(r.accessibility?.missingAlt?.length||0)+(r.accessibility?.contrastIssues?.length||0)+(r.consoleErrors?.length||0)+(r.pageErrors?.length||0);
+                return <article className="quality-summary-card" key={r.engine}><div className="quality-card-top"><strong>{r.engine==='webkit'?'Safari / WebKit':r.engine==='chrome'?'Chrome':'Firefox'}</strong><span className={r.status==='ok'?'quality-ok':'quality-fail'}>{r.status==='ok'?'Completed':'Failed'}</span></div><b>{count}</b><small>issue signals</small><p>{r.overflow?.length||0} overflow · {(r.overlap?.length||0)+(r.covered?.length||0)} overlap/covered · {(r.navigationDifferences?.length||0)} nav diffs · {(r.accessibility?.missingAlt?.length||0)+(r.accessibility?.contrastIssues?.length||0)} a11y flags</p>{r.error&&<p className="quality-error">{r.error}</p>}</article>;
+              })}
+            </div>
+            <div className="quality-preview-grid">
+              {qualityReport.results.map((r: any) => <article key={r.engine} className="quality-preview-card"><b>{r.engine==='webkit'?'Safari / WebKit':r.engine==='chrome'?'Chrome':'Firefox'}</b>{r.previewImage ? <img src={`data:image/jpeg;base64,${r.previewImage}`} alt={`${r.engine} website preview at 1280 pixels wide`} /> : <p>Preview unavailable</p>}</article>)}
+            </div>
+            <div className="quality-findings">
+              {qualityReport.summary.map((r: any) => <article key={r.engine} className="quality-finding-group"><h3>{r.engine.toUpperCase()} findings</h3>
+                {r.overflow?.map((x: any,i: number)=><p key={`o${i}`}><b>Horizontal overflow</b> at {x.width}px (+{x.by}px)</p>)}
+                {r.overlap?.map((x: any,i: number)=><p key={`p${i}`}><b>Potential control overlap</b> at {x.width}px: <code>{x.first}</code> / <code>{x.second}</code></p>)}
+                {r.clipped?.map((x: any,i: number)=><p key={`c${i}`}><b>Clipped element</b> at {x.width}px: <code>{x.element}</code></p>)}
+                {r.covered?.map((x: any,i: number)=><p key={`v${i}`}><b>Potentially covered control</b> at {x.width}px: <code>{x.element}</code></p>)}
+                {r.blocked?.map((x: any,i: number)=><p key={`b${i}`}><b>Blocked control</b> at {x.width}px: <code>{x.element}</code> ({x.pointerEvents==='none'?'pointer-events:none':'disabled'})</p>)}
+                {r.navigationDifferences?.map((x: any,i: number)=><p key={`nd${i}`}><b>Navigation differs from baseline</b> at {x.width}px: <code>{x.element}</code> — Δx {x.delta.x}px, Δy {x.delta.y}px, Δwidth {x.delta.width}px</p>)}
+                {r.breakpoints?.length>0&&<p><b>CSS breakpoints detected:</b> {r.breakpoints.map((v: number)=>`${v}px`).join(', ')}</p>}
+                {r.keyboardTabOrder?.length>0&&<p><b>Keyboard Tab sample:</b> {r.keyboardTabOrder.join(' → ')}</p>}
+                {r.accessibility?.missingAlt?.map((x: any,i: number)=><p key={`a${i}`}><b>Missing alt</b>: <code>{x.element}</code></p>)}
+                {r.accessibility?.contrastIssues?.map((x: any,i: number)=><p key={`ct${i}`}><b>Low contrast</b> ({x.ratio}:1, required {x.required}:1): <code>{x.element}</code></p>)}
+                {r.accessibility?.headingIssues?.map((x: string,i: number)=><p key={`h${i}`}><b>Heading structure:</b> {x}</p>)}
+                {r.accessibility?.controlsWithoutAccessibleName?.map((x: string,i: number)=><p key={`n${i}`}><b>Missing accessible name:</b> <code>{x}</code></p>)}
+                {r.consoleErrors?.map((x: string,i: number)=><p key={`e${i}`}><b>Console:</b> {x}</p>)}
+                {r.pageErrors?.map((x: string,i: number)=><p key={`j${i}`}><b>Runtime:</b> {x}</p>)}
+                {!r.overflow?.length&&!r.overlap?.length&&!r.covered?.length&&!r.blocked?.length&&!r.navigationDifferences?.length&&!r.clipped?.length&&!r.consoleErrors?.length&&!r.pageErrors?.length&&!r.accessibility?.missingAlt?.length&&!r.accessibility?.contrastIssues?.length&&!r.accessibility?.headingIssues?.length&&!r.accessibility?.controlsWithoutAccessibleName?.length&&<p className="quality-clean">No issues detected by these checks.</p>}
+              </article>)}
+            </div>
+            <div className="quality-footnote">Automated heuristic audit. Overlap, clipping and accessibility signals need human verification. Higen does not execute arbitrary page buttons, and cannot prove a button's business action works merely from layout inspection.</div>
+          </>}
+          <div className="agent-panel">
+            <div className="agent-title"><div><span className="quality-eyebrow">AI DEBUG ASSISTANT</span><h3>Ask Higen Agent</h3></div><span className="agent-status">{qualityReport?'Report connected':'Ready'}</span></div>
+            <div className="agent-messages" aria-live="polite">
+              {agentMessages.length===0&&<p className="agent-empty">Run an audit, then ask questions like “Why does Firefox overflow at 768px?” or “Suggest a CSS fix for the overlapping navigation.”</p>}
+              {agentMessages.map((m,i)=><div key={i} className={`agent-message ${m.role}`}><b>{m.role==='user'?'You':'Higen Agent'}</b><p>{m.text}</p></div>)}
+              {agentBusy&&<div className="agent-message assistant"><b>Higen Agent</b><p>Analyzing…</p></div>}
+            </div>
+            <form className="agent-input-row" onSubmit={e=>{e.preventDefault();void sendAgentMessage();}}><input value={agentInput} onChange={e=>setAgentInput(e.target.value)} placeholder="Ask about a bug or request a fix…" aria-label="Message Higen Agent"/><button type="submit" disabled={!agentInput.trim()||agentBusy}>Send</button></form>
+          </div>
+        </section>
+      )}
+
+      <div className="workspace-body">
+      <div className={`preview-area layout-${layout}`} ref={previewAreaRef}>
+        {devices.map((device) => {
+          const state = states[device.id] || initialDeviceState;
+          const eff = effDevice(device);
+          const kbOpen = state.keyboardOpen && device.keyboardHeight > 0;
+          const viewportH = kbOpen ? Math.max(200, eff.height - device.keyboardHeight) : eff.height;
+          // The virtual keyboard is a 1:1 replica of the real device keyboard:
+          // while it is open the frame locks to 100% so the keys stay true to
+          // life and exactly span the device width (no overflow, no scaling).
+          const frameZoom = kbOpen ? 1 : zoom;
+          const scaledH = (frameHeights[device.id] || 0) * frameZoom;
+          return (
+            <div
+              key={device.id}
+              className="device-frame"
+              ref={setFrameRef(device.id)}
+              data-device-id={device.id}
+              style={{ width: eff.width * frameZoom, height: scaledH || undefined }}
+            >
+              <div
+                className="frame-scaler"
+                ref={setScalerRef(device.id)}
+                data-device-id={device.id}
+                style={{ width: eff.width, transform: `scale(${frameZoom})` }}
+              >
+              <div className="device-label" style={{ maxWidth: `${eff.width}px` }}>
+                <span>
+                  {device.name}{' '}
+                  <span className="dimensions">
+                    {eff.width}x{eff.height}
+                    {state.rotated ? ' ⟲' : ''}
+                  </span>
+                  {state.title ? <span className="dimensions"> | {state.title}</span> : null}
+                </span>
+                <div className="device-actions">
+                  <label className="browser-engine-control" title="Choose browser engine for this preview">
+                    <span>Browser</span>
+                    <select
+                      aria-label={`Browser engine for ${device.name}`}
+                      value={browserEngines[device.id] || 'chromium'}
+                      onChange={(e) => switchBrowser(device, e.target.value as 'chromium' | 'firefox' | 'webkit')}
+                    >
+                      <option value="chromium">Chrome</option>
+                      <option value="firefox">Firefox</option>
+                      <option value="webkit">Safari (WebKit)</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className={`rotate-toggle${state.rotated ? ' active' : ''}`}
+                    onClick={() => toggleRotate(device)}
+                    title={state.rotated ? 'Rotate to portrait' : 'Rotate to landscape'}
+                  >
+                    <IconRotate />
+                  </button>
+                  <div className="device-menu">
+                    <button
+                      type="button"
+                      className={menuFor === device.id ? 'active' : ''}
+                      onClick={() => setMenuFor(menuFor === device.id ? null : device.id)}
+                      title="Device options (color scheme, network)"
+                    >
+                      ⋯
+                    </button>
+                    {menuFor === device.id && (
+                      <div className="device-options">
+                        <div className="device-options-group">
+                          <span>{t.colorScheme}</span>
+                          <div className="device-options-row">
+                            {(['auto', 'light', 'dark'] as const).map((scheme) => (
+                              <button
+                                key={scheme}
+                                type="button"
+                                className={state.colorScheme === scheme ? 'active' : ''}
+                                onClick={() => applyColorScheme(device, scheme)}
+                              >
+                                {scheme}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="device-options-group">
+                          <span>{t.network}</span>
+                          <div className="device-options-row">
+                            {(
+                              [
+                                ['online', t.online],
+                                ['3g', '3G'],
+                                ['offline', t.offline],
+                              ] as const
+                            ).map(([profile, label]) => (
+                              <button
+                                key={profile}
+                                type="button"
+                                className={state.network === profile ? 'active' : ''}
+                                onClick={() => applyNetwork(device, profile)}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {device.keyboardHeight > 0 && (
+                    <button
+                      type="button"
+                      className={`kb-toggle${kbOpen ? ' active' : ''}`}
+                      onClick={() => setKeyboardOpen(device, !kbOpen)}
+                      title={kbOpen ? 'Hide virtual keyboard' : 'Show virtual keyboard'}
+                    >
+                      <IconKeyboard />
+                    </button>
+                  )}
+                  <button type="button" className="remove-device" onClick={() => removeDevice(device.id)} title="Remove">
+                    X
+                  </button>
+                </div>
+              </div>
+
+              <div className="device-bare">
+                <div
+                  className="frame-body"
+                  style={{ borderRadius: `${eff.screenRadius}px`, maxWidth: `${eff.width}px`, margin: '0 auto' }}
+                >
+                <canvas
+                  ref={setCanvasRef(device.id)}
+                  className="device-canvas"
+                  tabIndex={0}
+                  width={eff.width}
+                  height={viewportH}
+                  style={{ aspectRatio: `${eff.width} / ${viewportH}` }}
+                  onMouseMove={handlePointer(device, 'mouse')}
+                  onMouseDown={handlePointer(device, 'down')}
+                  onMouseUp={handlePointer(device, 'up')}
+                  onMouseLeave={() => setMeasureBoxes((prev) => ({ ...prev, [device.id]: null }))}
+                  onWheel={handleWheel(device)}
+                  onKeyDown={handleKey(device)}
+                  onContextMenu={(e) => e.preventDefault()}
+                />
+                {(measureOn || editMode) && measureBoxes[device.id] && (
+                  <div
+                    className={`measure-box${editMode ? ' picker' : ''}`}
+                    style={{
+                      left: measureBoxes[device.id]!.x,
+                      top: measureBoxes[device.id]!.y,
+                      width: measureBoxes[device.id]!.w,
+                      height: measureBoxes[device.id]!.h,
+                    }}
+                  >
+                    <span className={`measure-label${measureBoxes[device.id]!.y < 30 ? ' below' : ''}`}>
+                      {measureBoxes[device.id]!.label} {measureBoxes[device.id]!.w}×{measureBoxes[device.id]!.h}
+                    </span>
+                  </div>
+                )}
+                {kbOpen && (
+                  <VirtualKeyboard
+                    family={device.family}
+                    height={device.keyboardHeight}
+                    enterKeyHint={state.enterKeyHint}
+                    inputType={state.inputType}
+                    lang={deviceKbLang(device.id)}
+                    onCycleLang={() =>
+                      setDeviceKbLang(
+                        device.id,
+                        (['en', 'vi', 'de', 'zh'] as KbLang[])[
+                          (['en', 'vi', 'de', 'zh'].indexOf(deviceKbLang(device.id)) + 1) % 4
+                        ],
+                      )
+                    }
+                    onType={(text) => {
+                      sendEvent(device.id, { kind: 'type', text });
+                      if (syncMode === 'click-scroll') sendToAll({ kind: 'type', text }, device.id);
+                    }}
+                    onKey={(key) => {
+                      sendEvent(device.id, { kind: 'key', action: 'press', key });
+                      if (syncMode === 'click-scroll') sendToAll({ kind: 'key', action: 'press', key }, device.id);
+                    }}
+                    onDismiss={() => setKeyboardOpen(device, false)}
+                  />
+                )}
+                {state.paused && (
+                  <div className="overlay">
+                    <span>Paused (offscreen)</span>
+                  </div>
+                )}
+                {state.loading && !state.paused && (
+                  <div className="overlay">
+                    <div className="spinner" />
+                    <span>{t.loading}</span>
+                  </div>
+                )}
+                {(state.loading || state.connecting) && !state.paused && !state.error && (
+                  <div className="overlay">
+                    <div className="spinner" />
+                    <span>{t.loading}</span>
+                    <button
+                      type="button"
+                      className="overlay-rerun"
+                      onClick={() => {
+                        cleanupDeviceClient(device.id);
+                        if (activeUrl) connect(device, activeUrl);
+                      }}
+                    >
+                      {t.rerun}
+                    </button>
+                  </div>
+                )}
+                {state.error && (
+                  <div className="overlay error">
+                    <span>{state.error}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cleanupDeviceClient(device.id);
+                        if (activeUrl) connect(device, activeUrl);
+                      }}
+                    >
+                      {t.rerun}
+                    </button>
+                  </div>
+                )}
+                </div>
+              </div>
+              {mediaOn && (mediaData[device.id]?.length || 0) > 0 && (
+                <div className="media-bar" title={t.mediaBar} style={{ maxWidth: `${eff.width}px`, margin: '0 auto' }}>
+                  {mediaData[device.id]!.map((bp) => {
+                    const maxW = Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120;
+                    const active = bp.dir === 'min' ? eff.width >= bp.value : eff.width <= bp.value;
+                    return (
+                      <span
+                        key={`${bp.dir}:${bp.value}`}
+                        className={`media-tick ${bp.dir}${active ? ' active' : ''}`}
+                        style={{ left: `${(bp.value / maxW) * 100}%` }}
+                        title={`${bp.dir}-width: ${bp.value}px`}
+                      />
+                    );
+                  })}
+                  <span
+                    className="media-marker"
+                    style={{ left: `${(eff.width / (Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120)) * 100}%` }}
+                    title={`${eff.width}px viewport`}
+                  />
+                </div>
+              )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {editMode && (
+        <>
+          <div
+            className="devtools-resizer"
+            onPointerDown={(e) => {
+              dtDrag.current = { startX: e.clientX, startW: devtoolsW, w: devtoolsW };
+              (e.target as HTMLElement).setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!dtDrag.current) return;
+              const w = Math.min(600, Math.max(280, dtDrag.current.startW - (e.clientX - dtDrag.current.startX)));
+              dtDrag.current.w = w;
+              setDevtoolsW(w);
+            }}
+            onPointerUp={() => {
+              const w = dtDrag.current?.w;
+              dtDrag.current = null;
+              if (w) localStorage.setItem('higen-dtw', String(w));
+            }}
+          />
+          <aside className="devtools" style={{ width: `${devtoolsW}px` }}>
+            <div className="devtools-head">
+              <span className="devtools-title">{t.dtElements}</span>
+              {sel && <span className="devtools-device">{devices.find((d) => d.id === sel.deviceId)?.name || sel.deviceId}</span>}
+              <button type="button" className="devtools-close" onClick={() => setEditMode(false)} title="Close (Esc)">
+                ×
+              </button>
+            </div>
+            <div className="devtools-body">
+              {!sel && <p className="devtools-hint">{t.dtPickHint}</p>}
+              {sel && (
+                <>
+                  <div className="dt-tree">
+                    {dtTree?.anc.map((n) => (
+                      <button key={n.node} type="button" className="dt-node" onClick={() => void selectNode(n.node)}>
+                        {n.tag}
+                      </button>
+                    ))}
+                    <button type="button" className="dt-node current">
+                      {sel.tag}
+                    </button>
+                    {dtTree?.children.map((n) => (
+                      <button key={n.node} type="button" className="dt-node child" onClick={() => void selectNode(n.node)}>
+                        {n.tag}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="dt-styles">
+                    <span className="dt-section">{t.dtStyles}</span>
+                    {dtDecls.length === 0 && <p className="devtools-hint">—</p>}
+                    {dtDecls.map((d, i) => (
+                      <div key={`${d.prop}:${i}`} className={`dt-decl${d.on ? '' : ' off'}`}>
+                        <input
+                          type="checkbox"
+                          checked={d.on}
+                          onChange={(e) => {
+                            const next = dtDecls.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x));
+                            void applyDecls(next);
+                          }}
+                          title={d.on ? 'Disable declaration' : 'Enable declaration'}
+                        />
+                        <input
+                          type="text"
+                          className="dt-prop"
+                          value={d.prop}
+                          spellCheck={false}
+                          onChange={(e) => setDtDecls(dtDecls.map((x, j) => (j === i ? { ...x, prop: e.target.value } : x)))}
+                          onBlur={() => void applyDecls(dtDecls)}
+                          onKeyDown={(e) => e.key === 'Enter' && void applyDecls(dtDecls)}
+                        />
+                        <span className="dt-colon">:</span>
+                        <input
+                          type="text"
+                          className="dt-value"
+                          value={d.value}
+                          spellCheck={false}
+                          onChange={(e) => setDtDecls(dtDecls.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
+                          onBlur={() => void applyDecls(dtDecls)}
+                          onKeyDown={(e) => e.key === 'Enter' && void applyDecls(dtDecls)}
+                        />
+                        <span className="dt-semi">;</span>
+                        <button
+                          type="button"
+                          className="dt-del"
+                          title="Delete declaration"
+                          onClick={() => void applyDecls(dtDecls.filter((_, j) => j !== i))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                    <div className="dt-new">
+                      <input
+                        type="text"
+                        placeholder="property"
+                        className="dt-prop"
+                        value={dtNewProp}
+                        spellCheck={false}
+                        onChange={(e) => setDtNewProp(e.target.value)}
+                      />
+                      <span className="dt-colon">:</span>
+                      <input
+                        type="text"
+                        placeholder="value"
+                        className="dt-value"
+                        value={dtNewValue}
+                        spellCheck={false}
+                        onChange={(e) => setDtNewValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && dtNewProp.trim()) {
+                            void applyDecls([...dtDecls, { prop: dtNewProp.trim(), value: dtNewValue.trim(), on: true }]);
+                            setDtNewProp('');
+                            setDtNewValue('');
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="dt-add"
+                        title={t.dtNewRule}
+                        onClick={() => {
+                          if (!dtNewProp.trim()) return;
+                          void applyDecls([...dtDecls, { prop: dtNewProp.trim(), value: dtNewValue.trim(), on: true }]);
+                          setDtNewProp('');
+                          setDtNewValue('');
+                        }}
+                      >
+                        +
+                      </button>
+                    </div>
+                    {sel.origText !== null && (
+                      <label className="dt-text">
+                        {t.editText}
+                        <input
+                          type="text"
+                          value={editTextDraft}
+                          spellCheck={false}
+                          onChange={(e) => setEditTextDraft(e.target.value)}
+                          onBlur={() => void applyText()}
+                          onKeyDown={(e) => e.key === 'Enter' && void applyText()}
+                        />
+                      </label>
+                    )}
+                    <div className="dt-actions">
+                      <button type="button" onClick={resetEdits}>
+                        {t.editReset}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyStyleToAll}
+                        title="Apply the same inline CSS via the picked selector on every other device"
+                      >
+                        {t.editApplyAll}
+                      </button>
+                      <button type="button" onClick={copyCss}>
+                        {t.dtCopyCss}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="dt-computed">
+                    <span className="dt-section">{t.dtComputed}</span>
+                    {dtComputed.map(([p, v]) => (
+                      <div key={p} className="dt-crow">
+                        <span className="dt-cprop">{p}</span>
+                        <span className="dt-cval">{v}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </aside>
+        </>
+      )}
+      </div>
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
