@@ -398,6 +398,14 @@ interface WDict {
   editReset: string;
   editHint: string;
   kbdMixed: string;
+  dtElements: string;
+  dtStyles: string;
+  dtComputed: string;
+  dtPickHint: string;
+  dtNewRule: string;
+  dtCopyCss: string;
+  dtCopied: string;
+  dtLost: string;
 }
 
 const wen: WDict = {
@@ -436,6 +444,14 @@ const wen: WDict = {
   editApplyAll: 'Style to all',
   editReset: 'Reset',
   editHint: 'Click an element on a device to edit it. Changes are temporary (gone on reload).',
+  dtElements: 'Elements',
+  dtStyles: 'Styles',
+  dtComputed: 'Computed',
+  dtPickHint: 'Click an element on any device to inspect it.',
+  dtNewRule: 'New',
+  dtCopyCss: 'Copy CSS',
+  dtCopied: 'CSS copied to clipboard',
+  dtLost: 'element lost (page changed?)',
   kbdMixed: 'Mixed',
   deleteCustom: 'Delete custom device',
 };
@@ -476,6 +492,14 @@ const wvi: WDict = {
   editApplyAll: 'Áp mọi thiết bị',
   editReset: 'Hoàn tác',
   editHint: 'Bấm vào một phần tử trên thiết bị để chỉnh sửa. Thay đổi tạm thời (mất khi reload).',
+  dtElements: 'Phần tử',
+  dtStyles: 'Kiểu',
+  dtComputed: 'Giá trị tính',
+  dtPickHint: 'Bấm vào một phần tử trên bất kỳ thiết bị nào để xem.',
+  dtNewRule: 'Thêm',
+  dtCopyCss: 'Copy CSS',
+  dtCopied: 'Đã copy CSS vào clipboard',
+  dtLost: 'mất phần tử (trang đã đổi?)',
   kbdMixed: 'Không đồng nhất',
   deleteCustom: 'Xoá thiết bị tuỳ chỉnh',
 };
@@ -516,6 +540,14 @@ const wde: WDict = {
   editApplyAll: 'Auf alle Geräte',
   editReset: 'Zurücksetzen',
   editHint: 'Klicke auf ein Element eines Geräts, um es zu bearbeiten. Änderungen sind temporär (beim Neuladen weg).',
+  dtElements: 'Elemente',
+  dtStyles: 'Stile',
+  dtComputed: 'Berechnet',
+  dtPickHint: 'Klicke auf ein Element eines Geräts, um es zu inspizieren.',
+  dtNewRule: 'Neu',
+  dtCopyCss: 'CSS kopieren',
+  dtCopied: 'CSS in die Zwischenablage kopiert',
+  dtLost: 'Element verloren (Seite geändert?)',
   kbdMixed: 'Gemischt',
   deleteCustom: 'Eigenes Gerät löschen',
 };
@@ -556,6 +588,14 @@ const wzh: WDict = {
   editApplyAll: '应用到全部',
   editReset: '还原',
   editHint: '点击设备上的元素进行编辑。更改是临时的（重新加载后消失）。',
+  dtElements: '元素',
+  dtStyles: '样式',
+  dtComputed: '计算值',
+  dtPickHint: '点击任意设备上的元素以查看。',
+  dtNewRule: '新建',
+  dtCopyCss: '复制 CSS',
+  dtCopied: 'CSS 已复制到剪贴板',
+  dtLost: '元素丢失（页面已变化？）',
   kbdMixed: '不一致',
   deleteCustom: '删除自定义设备',
 };

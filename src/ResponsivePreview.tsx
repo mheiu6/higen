@@ -29,6 +29,18 @@ export { DEVICE_PRESETS };
 
 export type SyncMode = 'off' | 'scroll' | 'click-scroll';
 
+// Selection payload shared by canvas pick and Elements-tree pick.
+type EditSel = {
+  deviceId: string;
+  marker: string;
+  selector: string;
+  tag: string;
+  rect: { x: number; y: number; w: number; h: number };
+  origCss: string;
+  origText: string | null;
+  hasChildren: boolean;
+};
+
 export const DEFAULT_URL = 'http://localhost:3000';
 
 const normalizeUrl = (raw: string): string => {
@@ -159,18 +171,19 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const [measureBoxes, setMeasureBoxes] = useState<Record<string, { x: number; y: number; w: number; h: number; label: string } | null>>({});
   const [mediaData, setMediaData] = useState<Record<string, { dir: 'min' | 'max'; value: number }[]>>({});
   const [editMode, setEditMode] = useState(false);
-  const [sel, setSel] = useState<{
-    deviceId: string;
-    marker: string;
-    selector: string;
-    tag: string;
-    rect: { x: number; y: number; w: number; h: number };
-    origCss: string;
-    origText: string | null;
-    hasChildren: boolean;
-  } | null>(null);
-  const [editCssDraft, setEditCssDraft] = useState('');
+  const [sel, setSel] = useState<EditSel | null>(null);
   const [editTextDraft, setEditTextDraft] = useState('');
+  // DevTools sidebar (Dot 13): DOM tree + per-declaration inline style editing.
+  const [devtoolsW, setDevtoolsW] = useState(() => {
+    const v = Number(localStorage.getItem('higen-dtw'));
+    return v >= 280 && v <= 600 ? v : 340;
+  });
+  const [dtTree, setDtTree] = useState<{ anc: { node: string; tag: string }[]; children: { node: string; tag: string }[] } | null>(null);
+  const [dtDecls, setDtDecls] = useState<{ prop: string; value: string; on: boolean }[]>([]);
+  const [dtComputed, setDtComputed] = useState<[string, string][]>([]);
+  const [dtNewProp, setDtNewProp] = useState('');
+  const [dtNewValue, setDtNewValue] = useState('');
+  const dtDrag = useRef<{ startX: number; startW: number; w: number } | null>(null);
   const [urlHistory, setUrlHistory] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('higen-url-history') || '[]');
@@ -667,6 +680,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         }
         return null;
       });
+      setDtTree(null);
+      setDtDecls([]);
+      setDtComputed([]);
     }
   }, [editMode, evalOnDevice]);
   const editMarkerSeq = useRef(0);
@@ -688,6 +704,78 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [sel, closeEditor]);
+
+  // ---- DevTools sidebar (Dot 13): DOM tree + per-declaration inline style
+  // editing. All reads/writes go through /api/device/eval; source of truth is
+  // the element's inline style attribute on the remote page.
+  const DT_PROPS = [
+    'display', 'position', 'width', 'height', 'margin', 'padding', 'border',
+    'font-size', 'font-weight', 'line-height', 'color', 'background-color',
+    'background', 'border-radius', 'opacity', 'overflow', 'flex-direction',
+    'justify-content', 'align-items', 'gap', 'z-index', 'box-shadow', 'transform',
+  ];
+  type DtDecl = { prop: string; value: string; on: boolean };
+  const parseCssDecls = (css: string): DtDecl[] =>
+    css
+      .split(/;(?![^(]*\))/)
+      .map((chunk) => chunk.trim())
+      .filter(Boolean)
+      .map((chunk) => {
+        const i = chunk.indexOf(':');
+        return i > 0
+          ? { prop: chunk.slice(0, i).trim(), value: chunk.slice(i + 1).trim(), on: true }
+          : { prop: chunk, value: '', on: false };
+      });
+  const declsToCss = (decls: DtDecl[]) =>
+    decls
+      .filter((d) => d.on && d.prop.trim())
+      .map((d) => `${d.prop.trim()}: ${d.value.trim()}`)
+      .join('; ');
+
+  const fetchDtTree = useCallback(
+    async (item: NonNullable<typeof sel>) => {
+      const m = JSON.stringify(item.marker);
+      const expression =
+        `(() => { document.querySelectorAll('[data-higen-node]').forEach((e) => e.removeAttribute('data-higen-node')); ` +
+        `const el = document.querySelector('[data-higen-edit=${m}]'); if (!el) return null; ` +
+        `const brief = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + ` +
+        `(typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''); ` +
+        `const anc = []; const kids = []; let seq = 0; ` +
+        `let cur = el.parentElement; while (cur && cur !== document.documentElement && seq < 12) { const node = 'a' + (++seq); cur.setAttribute('data-higen-node', node); anc.push({ node, tag: brief(cur) }); cur = cur.parentElement; } anc.reverse(); ` +
+        `for (const c of el.children) { if (kids.length >= 30) break; const node = 'c' + (++seq); c.setAttribute('data-higen-node', node); kids.push({ node, tag: brief(c) }); } ` +
+        `return { anc, children: kids }; })()`;
+      const res = (await evalOnDevice(item.deviceId, expression)) as {
+        anc: { node: string; tag: string }[];
+        children: { node: string; tag: string }[];
+      } | null;
+      setDtTree(res);
+    },
+    [evalOnDevice],
+  );
+
+  const fetchDtStyles = useCallback(
+    async (item: NonNullable<typeof sel>) => {
+      const m = JSON.stringify(item.marker);
+      const props = JSON.stringify(DT_PROPS);
+      const expression =
+        `(() => { const el = document.querySelector('[data-higen-edit=${m}]'); if (!el) return null; ` +
+        `const cs = getComputedStyle(el); const props = ${props}; ` +
+        `return { css: el.getAttribute('style') || '', computed: props.map((p) => [p, cs.getPropertyValue(p)]) }; })()`;
+      const res = (await evalOnDevice(item.deviceId, expression)) as {
+        css: string;
+        computed: [string, string][];
+      } | null;
+      if (!res) {
+        setDtDecls([]);
+        setDtComputed([]);
+        return;
+      }
+      setDtDecls(parseCssDecls(res.css));
+      setDtComputed(res.computed);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [evalOnDevice],
+  );
 
   const pickElement = useCallback(
     async (device: DevicePreset, x: number, y: number) => {
@@ -712,26 +800,41 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         hasChildren: boolean;
       } | null;
       if (!res) return;
-      setSel({ deviceId: device.id, ...res });
-      setEditCssDraft(res.origCss);
+      const item = { deviceId: device.id, ...res };
+      setSel(item);
       setEditTextDraft(res.origText ?? '');
+      void fetchDtTree(item);
+      void fetchDtStyles(item);
     },
-    [evalOnDevice],
+    [evalOnDevice, fetchDtTree, fetchDtStyles],
   );
 
-  const applyEdits = useCallback(async () => {
-    if (!sel) return;
-    const css = editCssDraft;
-    const text = sel.origText !== null ? editTextDraft : null;
+  // Apply the current declaration list to the remote element's inline style.
+  // DevTools-style: every toggle/edit/delete/add applies immediately.
+  const applyDecls = useCallback(
+    async (next: DtDecl[]) => {
+      setDtDecls(next);
+      if (!sel) return;
+      const styleStr = declsToCss(next);
+      const expression =
+        `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
+        `el.setAttribute('style', ${JSON.stringify(styleStr)}); return true; })()`;
+      const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
+      if (ok) nudge(sel.deviceId);
+      else showToast(`${sel.tag}: ${t.dtLost}`);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sel, evalOnDevice, nudge, showToast],
+  );
+
+  const applyText = useCallback(async () => {
+    if (!sel || sel.origText === null) return;
     const expression =
       `(() => { const el = document.querySelector('[data-higen-edit="${sel.marker}"]'); if (!el) return false; ` +
-      `el.setAttribute('style', ${JSON.stringify(css)}); ` +
-      (text !== null ? `el.textContent = ${JSON.stringify(text)}; ` : '') +
-      `return true; })()`;
+      `el.textContent = ${JSON.stringify(editTextDraft)}; return true; })()`;
     const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
     if (ok) nudge(sel.deviceId);
-    showToast(ok ? `${sel.tag}: ${t.editApply}` : `${sel.tag}: lost (page changed?)`);
-  }, [sel, editCssDraft, editTextDraft, evalOnDevice, nudge, showToast, t]);
+  }, [sel, editTextDraft, evalOnDevice, nudge]);
 
   const resetEdits = useCallback(async () => {
     if (!sel) return;
@@ -742,11 +845,49 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       `return true; })()`;
     const ok = (await evalOnDevice(sel.deviceId, expression)) === true;
     if (ok) {
-      setEditCssDraft(sel.origCss);
-      if (sel.origText !== null) setEditTextDraft(sel.origText);
+      setEditTextDraft(sel.origText ?? '');
+      setDtDecls(parseCssDecls(sel.origCss));
       nudge(sel.deviceId);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel, evalOnDevice, nudge]);
+
+  // Click a node in the Elements tree: move the edit marker onto that node and
+  // make it the new selection.
+  const selectNode = useCallback(
+    async (nodeId: string) => {
+      if (!sel) return;
+      const marker = `higen-${++editMarkerSeq.current}`;
+      const expression =
+        `(() => { const el = document.querySelector('[data-higen-node="${nodeId}"]'); if (!el) return null; ` +
+        `el.removeAttribute('data-higen-node'); el.setAttribute('data-higen-edit', '${marker}'); ` +
+        `const r = el.getBoundingClientRect(); ` +
+        `const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; ` +
+        `const selector = el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls; ` +
+        `return { marker: '${marker}', selector, rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }, ` +
+        `tag: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls, ` +
+        `origCss: el.getAttribute('style') || '', ` +
+        `origText: el.children.length === 0 ? el.textContent : null, hasChildren: el.children.length > 0 }; })()`;
+      const res = (await evalOnDevice(sel.deviceId, expression)) as Omit<EditSel, 'deviceId'> | null;
+      if (!res) return;
+      const item: EditSel = { deviceId: sel.deviceId, ...res };
+      setSel(item);
+      setEditTextDraft(res.origText ?? '');
+      void fetchDtTree(item);
+      void fetchDtStyles(item);
+    },
+    [sel, evalOnDevice, fetchDtTree, fetchDtStyles],
+  );
+
+  const copyCss = useCallback(() => {
+    if (!sel) return;
+    const css = `${sel.selector} {\n${dtDecls
+      .filter((d) => d.on && d.prop.trim())
+      .map((d) => `  ${d.prop.trim()}: ${d.value.trim()};`)
+      .join('\n')}\n}`;
+    void navigator.clipboard.writeText(css);
+    showToast(t.dtCopied);
+  }, [sel, dtDecls, showToast, t]);
 
   // Cross-device style application: the selector captured at pick time
   // (tag#id.class) is matched on every other device and the same inline CSS is
@@ -754,7 +895,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const applyStyleToAll = useCallback(async () => {
     if (!sel) return;
     const sel2 = JSON.stringify(sel.selector);
-    const css2 = JSON.stringify(editCssDraft);
+    const css2 = JSON.stringify(declsToCss(dtDecls));
     let applied = 0;
     for (const d of devicesRef.current) {
       if (d.id === sel.deviceId) continue;
@@ -766,7 +907,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       }
     }
     showToast(`${t.editApplyAll}: ${applied}/${devicesRef.current.length - 1}`);
-  }, [sel, editCssDraft, evalOnDevice, nudge, showToast, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, dtDecls, evalOnDevice, nudge, showToast, t]);
 
   const connect = useCallback(
     (device: DevicePreset, url: string) => {
@@ -1399,7 +1541,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               onClick={() => setKbdMenuOpen((v) => !v)}
               data-tip="Keyboard language (applies to all devices)"
             >
-              <span aria-hidden="true">{kbCommon === 'mixed' ? '⌨' : KB_LANG_META[kbCommon].flag}</span>
+              <IconKeyboard aria-hidden="true" className="kb-icon" />
               <span className="lang-code">
                 {kbCommon === 'mixed' ? t.kbdMixed : kbCommon.toUpperCase()}
               </span>
@@ -1579,44 +1721,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         </div>
       )}
 
-      {sel && (
-        <div className="edit-panel">
-          <div className="edit-panel-head">
-            <span className="edit-panel-tag">{sel.tag}</span>
-            <button type="button" onClick={closeEditor} title="Close (Esc)">
-              ×
-            </button>
-          </div>
-          <p className="edit-panel-hint">{t.editHint}</p>
-          <label className="edit-panel-label">
-            {t.editCss}
-            <textarea
-              rows={5}
-              spellCheck={false}
-              value={editCssDraft}
-              onChange={(e) => setEditCssDraft(e.target.value)}
-            />
-          </label>
-          {sel.origText !== null && (
-            <label className="edit-panel-label">
-              {t.editText}
-              <input type="text" value={editTextDraft} onChange={(e) => setEditTextDraft(e.target.value)} />
-            </label>
-          )}
-          <div className="edit-panel-actions">
-            <button type="button" className="btn-load" onClick={applyEdits}>
-              {t.editApply}
-            </button>
-            <button type="button" onClick={resetEdits}>
-              {t.editReset}
-            </button>
-            <button type="button" onClick={applyStyleToAll} title="Apply the same inline CSS via the picked selector on every other device">
-              {t.editApplyAll}
-            </button>
-          </div>
-        </div>
-      )}
-
+      <div className="workspace-body">
       <div className={`preview-area layout-${layout}`} ref={previewAreaRef}>
         {devices.map((device) => {
           const state = states[device.id] || initialDeviceState;
@@ -1855,6 +1960,181 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             </div>
           );
         })}
+      </div>
+      {editMode && (
+        <>
+          <div
+            className="devtools-resizer"
+            onPointerDown={(e) => {
+              dtDrag.current = { startX: e.clientX, startW: devtoolsW, w: devtoolsW };
+              (e.target as HTMLElement).setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!dtDrag.current) return;
+              const w = Math.min(600, Math.max(280, dtDrag.current.startW - (e.clientX - dtDrag.current.startX)));
+              dtDrag.current.w = w;
+              setDevtoolsW(w);
+            }}
+            onPointerUp={() => {
+              const w = dtDrag.current?.w;
+              dtDrag.current = null;
+              if (w) localStorage.setItem('higen-dtw', String(w));
+            }}
+          />
+          <aside className="devtools" style={{ width: `${devtoolsW}px` }}>
+            <div className="devtools-head">
+              <span className="devtools-title">{t.dtElements}</span>
+              {sel && <span className="devtools-device">{devices.find((d) => d.id === sel.deviceId)?.name || sel.deviceId}</span>}
+              <button type="button" className="devtools-close" onClick={() => setEditMode(false)} title="Close (Esc)">
+                ×
+              </button>
+            </div>
+            <div className="devtools-body">
+              {!sel && <p className="devtools-hint">{t.dtPickHint}</p>}
+              {sel && (
+                <>
+                  <div className="dt-tree">
+                    {dtTree?.anc.map((n) => (
+                      <button key={n.node} type="button" className="dt-node" onClick={() => void selectNode(n.node)}>
+                        {n.tag}
+                      </button>
+                    ))}
+                    <button type="button" className="dt-node current">
+                      {sel.tag}
+                    </button>
+                    {dtTree?.children.map((n) => (
+                      <button key={n.node} type="button" className="dt-node child" onClick={() => void selectNode(n.node)}>
+                        {n.tag}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="dt-styles">
+                    <span className="dt-section">{t.dtStyles}</span>
+                    {dtDecls.length === 0 && <p className="devtools-hint">—</p>}
+                    {dtDecls.map((d, i) => (
+                      <div key={`${d.prop}:${i}`} className={`dt-decl${d.on ? '' : ' off'}`}>
+                        <input
+                          type="checkbox"
+                          checked={d.on}
+                          onChange={(e) => {
+                            const next = dtDecls.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x));
+                            void applyDecls(next);
+                          }}
+                          title={d.on ? 'Disable declaration' : 'Enable declaration'}
+                        />
+                        <input
+                          type="text"
+                          className="dt-prop"
+                          value={d.prop}
+                          spellCheck={false}
+                          onChange={(e) => setDtDecls(dtDecls.map((x, j) => (j === i ? { ...x, prop: e.target.value } : x)))}
+                          onBlur={() => void applyDecls(dtDecls)}
+                          onKeyDown={(e) => e.key === 'Enter' && void applyDecls(dtDecls)}
+                        />
+                        <span className="dt-colon">:</span>
+                        <input
+                          type="text"
+                          className="dt-value"
+                          value={d.value}
+                          spellCheck={false}
+                          onChange={(e) => setDtDecls(dtDecls.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
+                          onBlur={() => void applyDecls(dtDecls)}
+                          onKeyDown={(e) => e.key === 'Enter' && void applyDecls(dtDecls)}
+                        />
+                        <span className="dt-semi">;</span>
+                        <button
+                          type="button"
+                          className="dt-del"
+                          title="Delete declaration"
+                          onClick={() => void applyDecls(dtDecls.filter((_, j) => j !== i))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                    <div className="dt-new">
+                      <input
+                        type="text"
+                        placeholder="property"
+                        className="dt-prop"
+                        value={dtNewProp}
+                        spellCheck={false}
+                        onChange={(e) => setDtNewProp(e.target.value)}
+                      />
+                      <span className="dt-colon">:</span>
+                      <input
+                        type="text"
+                        placeholder="value"
+                        className="dt-value"
+                        value={dtNewValue}
+                        spellCheck={false}
+                        onChange={(e) => setDtNewValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && dtNewProp.trim()) {
+                            void applyDecls([...dtDecls, { prop: dtNewProp.trim(), value: dtNewValue.trim(), on: true }]);
+                            setDtNewProp('');
+                            setDtNewValue('');
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="dt-add"
+                        title={t.dtNewRule}
+                        onClick={() => {
+                          if (!dtNewProp.trim()) return;
+                          void applyDecls([...dtDecls, { prop: dtNewProp.trim(), value: dtNewValue.trim(), on: true }]);
+                          setDtNewProp('');
+                          setDtNewValue('');
+                        }}
+                      >
+                        +
+                      </button>
+                    </div>
+                    {sel.origText !== null && (
+                      <label className="dt-text">
+                        {t.editText}
+                        <input
+                          type="text"
+                          value={editTextDraft}
+                          spellCheck={false}
+                          onChange={(e) => setEditTextDraft(e.target.value)}
+                          onBlur={() => void applyText()}
+                          onKeyDown={(e) => e.key === 'Enter' && void applyText()}
+                        />
+                      </label>
+                    )}
+                    <div className="dt-actions">
+                      <button type="button" onClick={resetEdits}>
+                        {t.editReset}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyStyleToAll}
+                        title="Apply the same inline CSS via the picked selector on every other device"
+                      >
+                        {t.editApplyAll}
+                      </button>
+                      <button type="button" onClick={copyCss}>
+                        {t.dtCopyCss}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="dt-computed">
+                    <span className="dt-section">{t.dtComputed}</span>
+                    {dtComputed.map(([p, v]) => (
+                      <div key={p} className="dt-crow">
+                        <span className="dt-cprop">{p}</span>
+                        <span className="dt-cval">{v}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </aside>
+        </>
+      )}
       </div>
 
       {toast && <div className="toast">{toast}</div>}
