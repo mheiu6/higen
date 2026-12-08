@@ -418,3 +418,137 @@ D:\C\higen\
 - FPS sau dpr 3: firefox 66fps (không đổi), webkit 43fps active / 51 static (từ ~51-63 — mất ~15% để render 3x rồi downsample, đổi lấy độ nét), chromium/edge 23-24 (không đổi).
 
 **Lưu ý quy trình:** server chỉ đọc code lúc start — sau mỗi lần sửa `server/index.mjs` phải restart; device cache trong RAM theo key `sessionId:deviceId` nên probe với session cũ sẽ tái dùng Device spec cũ (dẫn đến kết quả giả "không ăn" một lần trong phiên này).
+
+### Bước 6: hai tính năng khác biệt so với Responsively — Engine Diff + Layout Audit
+**Phạm vi (đã grill, user duyệt toàn bộ):** Q2 Engine Diff (so sánh render cùng viewport giữa 2 engine khác nhau, pixel diff) + Q3 Layout Audit (quét tự động toàn bộ device tìm tràn trang/chữ bị cắt/đè nhau/tương phản kém, xếp hạng). Q4 visual regression lịch sử + Q5 AI CSS fixer: dời sang đợt sau.
+
+**Quyết định kiến trúc: 100% frontend, không đụng server.** Cả hai dùng sẵn 2 endpoint có từ trước: `POST /api/device/eval` {sessionId, deviceId, expression} → {ok, result} và `GET /api/device?action=screenshot` → {ok, data(base64 png)}. Không đổi `server/index.mjs`, không đổi WS.
+
+**Code mới (tất cả trong frontend, tsc + oxlint sạch):**
+- `src/i18n.ts`: 15 key mới (audit*, diff*) cho en/vi/de/zh + mở rộng WDict.
+- `src/icons.tsx`: IconAudit (clipboard-check), IconDiff (2 hình chữ nhật chồng).
+- `src/ResponsivePreview.tsx`:
+  - Module-level: type `AuditIssue`/`AuditResult`; `AUDIT_EXPRESSION` — JS chạy trong trang: đo `pageOverflowX` (scrollWidth > vw), `overflowX` (element tràn phải), `textClip` (scrollWidth/Height nội dung > box có overflow hidden), `overlap` (2 element tương tác đè nhau), `contrast` (ratio < 3:1 text lớn / 4.5:1 thường); mỗi loại cap 25 issue; đường dẫn selector; trả {vw, vh, issues, counts{error,warn}}. `AUDIT_HIGHLIGHT_EXPRESSION(issue)` — bơm khung highlight `#higen-audit-hl` + scrollIntoView, tự hủy sau 3s.
+  - State + callback: `runAudit` (Promise.all qua devicesRef), `highlightIssue`, `fetchShot` (screenshot → Blob), `runDiff` (createImageBitmap → canvas pixel diff theo kích thước A; mỗi pixel: tổng lệch kênh > 30 tính là khác; kết quả = A xám + pixel khác tô #e11d48; pct/count; object URL được track + revoke), diff paint effect, `diffCandidates` (device gộp theo cùng kích thước effDevice).
+  - Toolbar: 2 nút toggle sau liveEdit (mở cái này đóng cái kia). 2 panel `<aside class="tool-panel">` (audit: đếm issue theo device + click để highlight trên device đó; diff: chọn A/B, nút Compare, stats % pixel khác, canvas kết quả, thumbnail A/B).
+- `src/style.css`: style `.tool-panel*`, `.audit-*`, `.diff-*` dùng biến `--hi-*` sẵn có, panel phải cố định 380px, z-index 60.
+
+**E2E (scratchpad test-features.mjs, trang test port 4470 cố tình nhúng 4 loại lỗi):**
+- Chromium: phát hiện đủ 4 loại — pageOverflowX (501>390), overflowX (right 500px), textClip (356px trong 100px), contrast 1.61:1. counts {error:2, warn:2}. Screenshot fetch OK (chromium 33344B vs webkit 30215B — khác nhau thật, Diff có dữ liệu).
+- Rerun sau khi trang load xong, cả 3 engine chromium/webkit/firefox đều báo đủ 4 loại với cùng counts {error:2, warn:2}. Highlight smoke-test OK.
+- **Bài học test:** (1) phải gửi `{type:'open'}` sau khi nhận message `ready` từ server (giống frontend thật; gửi sớm bị rơi vì dev.page còn null lúc cold-launch); (2) timeout cứng 30s đua với cold-launch webkit/firefox + load trang → audit chạy trên about:blank cho kết quả giả 0 issue. Phải chờ trang load xong mới audit.
+
+**Trạng thái khi kết thúc đợt:** backend :8787 đang chạy bản mới nhất (không đổi code server trong đợt này); vite dev :5173 KHÔNG chạy lúc kiểm tra cuối — user cần tự `npm run dev` để thấy 2 tính năng mới trên UI.
+
+### Bước 7: visual regression (baseline) + AI CSS fixer (Gemini)
+**Phạm vi (đã grill, user duyệt):** Q4 visual regression + Q5 AI CSS fixer — 2 tính năng dời lại từ Bước 6. User chọn Gemini thay vì Mistral và yêu cầu tối ưu dung lượng tối đa. Key AI nằm trong `.env` (đã gitignore sẵn), KHÔNG commit.
+
+**Visual regression (baseline) — thuần frontend:**
+- `src/baselineStore.ts` mới: wrapper IndexedDB tối giản (db `higen-baselines`, store `baselines`, key theo deviceId, value {blob, ts, url}). Chọn IndexedDB thay vì localStorage vì localStorage chỉ ~5MB.
+- `pixelDiff(blobA, blobB)` tách từ runDiff thành helper dùng chung; B tự resample về kích thước A (chống crash khi xoay/đổi size). runDiff giờ gọi helper này.
+- `downscaleBlob(blob, 1024)`: baseline lưu tối đa 1024px ngang (~100-300KB/ảnh) trước khi ghi IndexedDB.
+- UI nằm trong panel Diff sẵn có: select device + "Save baseline" + "Compare baseline" + dòng trạng thái (thời điểm lưu). diffResult thêm `via: 'engine' | 'baseline'`; khi so với baseline, caption 2 thumbnail đổi thành "Baseline"/"Current".
+
+**AI CSS fixer — Gemini qua server proxy:**
+- `server/index.mjs`: loader `.env` (key=value, không ghi đè env có sẵn), mảng `AI_MODELS` (fallback theo thứ tự: GEMINI_MODEL env hoặc `gemini-3-flash-preview` → `gemini-flash-latest` → `gemini-3.1-flash-lite`; model 404/429/503 thì thử model kế), `aiFixCss()` gọi REST `generateContent` (timeout 30s, responseMimeType JSON, maxOutputTokens 4096), route `POST /api/ai/fix` (body ≤ 1MB do readBody; trả {ok, css, explain, model} hoặc {ok:false, error}).
+- `lenientJsonParse()`: model thỉnh thoảng trả JSON có newline thô trong chuỗi — escape ký tự control trong string rồi parse lại.
+- Prompt yêu cầu JSON {"css", "explain" ≤ 2 câu}, scope selector, cấm sửa ngoài element.
+- Frontend: `FIX_CONTEXT_EXPRESSION(path)` thu thập outerHTML (≤400 ký tự) + ~19 computed styles + viewport + location.href — payload ~1-2KB, KHÔNG gửi screenshot. Nút sparkle trên từng audit issue; box kết quả có Copy CSS / Test on device (bơm `<style id="higen-ai-test">` qua eval) / Remove test CSS.
+
+**2 bug đã bắt khi test:**
+1. `maxOutputTokens: 512` — Gemini 3 trừ token "thinking" (tốn 489) từ chính budget này, còn 8 token cho JSON → `finishReason: MAX_TOKENS`, JSON cụt. Tăng lên 4096.
+2. JSON cắt cụt/ký tự control → parse fail. `lenientJsonParse` xử lý trường hợp newline trong chuỗi.
+
+**Tối ưu dung lượng đã làm:** payload AI ~1-2KB (không ảnh), maxOutputTokens cap output, baseline downscale 1024px + PNG, CSS chỉ thêm selector nhỏ dùng biến `--hi-*` sẵn có.
+
+**E2E (Playwright chromium qua UI thật :5173 + trang test :4470): ALL PASS —**
+- Audit tìm thấy issues; nút AI trả CSS + explain thật từ gemini-3-flash-preview.
+- Baseline: lưu xong hiện "Baseline:", so sánh ra stats % + caption Baseline/Current đúng.
+- Engine diff giữa custom device 390×844 và iPhone 14: captions hiện đúng tên device.
+- tsc sạch; oxlint 2 warnings có sẵn từ trước (media-query inspector), 0 errors.
+
+**Kết thúc đợt:** backend :8787 đang chạy code mới (đã restart 2 lần trong đợt khi sửa server); vite :5173 agent đã tắt — user tự `npm run dev`. e2e script nằm ở scratchpad `e2e-b7.mjs`.
+
+## Đợt: Sửa bug (diagnosing-bugs) — rà soát toàn bộ chức năng
+
+**Phạm vi:** user yêu cầu "fix tất cả bug đang ảnh hưởng chức năng higen", không nêu triệu chứng cụ thể. Xây feedback loop trước: `smokesweep.mjs` (scratchpad) chạy 13 check bất đồng bộ ضد backend thật :8787 — health, normalizeUrl, SSRF guard, config roundtrip, WS stream (đếm frame khi cuộn chủ động 5s), eval, screenshot, nav/reload, delete device, giới hạn MAX_DEVICES (REST 429 và WS), AI fix (Gemini thật), stats.
+
+### Bug 1: Rò rỉ device qua WebSocket (nghiêm trọng nhất)
+**Triệu chứng qua sweep:** device live tăng dần sau mỗi lần WS ngắt kết nối; trước fix sweep bắt được 35 device live > MAX_DEVICES 6.
+**Nguyên nhân gốc:** `ws.on('close')` trong `server/index.mjs` chỉ gọi `endStreaming()`, KHÔNG bao giờ xóa device khỏi map. Mỗi phiên cast ngắt (refresh, tab close, timeout) là để lại một zombie device mãi mãi → chậm chạp chiếm hết quota 6, block tạo device mới.
+**Fix:** grace-period 60s (const `IDLE_DEVICE_CLOSE_MS` cạnh MAX_DEVICES) sau khi client cuối ngắt kết nối: timer eviction xóa device; reconnect trong 60s hủy timer (giữ UX refresh không mất device). `dev.closeTimer` cũng được clear ở nhánh previous-device của `/api/device/open` tránh timer cũ bắn nhầm.
+
+### Bug 2: Đường WS tạo mới device lách qua MAX_DEVICES
+**Nguyên nhân:** REST `/api/device/open` có check giới hạn, nhưng WS upgrade handler tạo device trực tiếp không check → giờ 35 device tồn tại là do cả 2 lỗi cộng lại.
+**Fix:** WS upgrade throws `Device limit reached` khi tạo device mới vượt cap; reconnect vào device đã tồn tại vẫn được phép. Sweep xác nhận cả 2 đường đều chặn (REST trả 429 với message đúng).
+
+### Bug 3: normalizeUrl chặn sai `localhost:3000` (server + frontend)
+**Triệu chứng qua sweep:** nhập `localhost:3000/foo` bị từ chối status 400.
+**Nguyên nhân:** regex `/^[a-zA-Z][a-zA-Z0-9+.-]*:/` coi `localhost:` là scheme (vì `localhost` khớp pattern scheme) → vào nhánh "có scheme nhưng không phải http(s)" → reject.
+**Fix:** ở cả `server/index.mjs` và `src/ResponsivePreview.tsx`: chỉ coi là scheme khi `/^https?:\/\//i` khớp; nếu prefix dạng scheme nhưng theo sau là chữ số (host:port) thì bù `http://`.
+
+### Kết luận quan trọng: pipeline stream KHÔNG hỏng
+Nghi ngờ "fps thấp" từ các lần test trước là artifact của trang test, không phải bug (đã verify bằng gradient page + wheel storm): trang màu đồng nhất sinh JPEG nhỏ hơn blankThreshold → bị bỏ như frame trống; nội dung nằm trong ~1400px đầu thì sau khi cuộn hết, frame lặp lại → dedupe bỏ. Thiết kế đúng: idle 2fps, chủ động cap `CAST_FPS_ACTIVE=25`. Sweep đo được **110 frames / 5s cuộn chủ động (22fps)** — pipeline khỏe.
+
+**Sweep lần cuối: SWEEP GREEN — 13/13 PASS** (2 assertion đầu đỏ là do sweep tự viết sai: gradient nằm ở `backgroundImage` chứ không phải `backgroundColor`; và trang tĩnh không input thì 1 frame/12s là hành vi idle đúng theo thiết kế — đã sửa sweep, không sửa server).
+
+**Dọn dẹp:** toàn bộ instrumentation `[DEBUG-ws6]` đã xóa (grep sạch); `node --check` OK; `tsc -b` sạch; oxlint 0 errors (2 warnings có sẵn từ trước); sweep tự xóa device nó tạo — kết thúc live=0. Backend :8787 đang chạy bản đã fix.
+
+**Ghi chú:** `smokesweep.mjs` giữ lại ở scratchpad làm regression tool — chạy được unattended, kết thúc tự dọn device, dùng lại được cho các đợt sau.
+
+## Đợt: TDD — chuyển fix bug thành regression test trong repo
+
+**Phạm vi:** user yêu cầu "/tdd hãy test và xem". Chưa có khung test nào — chọn `node:test` có sẵn của Node (v26, chạy .ts trực tiếp bằng type stripping), KHÔNG thêm devDependency nào.
+
+**Seam đã thống nhất (đều là giao diện công khai):**
+- `POST /api/normalize` + `GET /api/health` + `DELETE /api/device` (REST)
+- Đường WS `/ws`: tạo device, cap MAX_DEVICES, eviction sau grace
+- Module thuần `src/lib/normalizeUrl.ts` (sau khi tách)
+
+**Harness:** `tests/server.test.mjs` spawn server thật dạng child process trên `HIGEN_PORT=8899` (không đụng backend :8787 đang chạy), chờ health rồi test qua HTTP/WS như client thật.
+
+**Kết quả theo vòng đỏ→xanh:**
+1. Slice 1-2 (regression, xanh ngay): 5 test normalize endpoint (localhost:3000 là host:port, bare host bù http://, https giữ nguyên, rỗng bị chặn, dải private bị chặn) + WS tạo device + WS chặn thiết bị thứ 7 (Bug 2) — cả REST lẫn WS đều check cap.
+2. Slice 3 (đỏ→xanh thật): test "device bị evict sau grace" ban đầu ĐỎ (1 !== 0) vì `IDLE_DEVICE_CLOSE_MS` cứng 60s. Fix tối thiểu: cho override qua env `HIGEN_IDLE_CLOSE_MS` (mặc định vẫn 60000, production không đổi hành vi) → xanh.
+3. Slice 4: hai bản normalizeUrl (server + frontend) gần như trùng nhau — chính kiểu trùng lặp này đã sinh bug. Tách thành `src/lib/normalizeUrl.ts` dùng chung: server import (giữ guard SSRF ở wrapper `normalizeUrl` của server), `ResponsivePreview.tsx` xóa bản local chuyển sang import. Unit test `tests/normalizeUrl.test.mjs` 7 case (viết trước, đỏ vì file chưa tồn tại, sau đó xanh).
+
+**Kiểm chứng:** `npm test` 15/15 pass (~7s); `tsc -b` sạch; `vite build` OK (bundle 420.5 kB / gzip 138.35 kB — không đổi đáng kể); `node --check` OK; oxlint 0 errors. Backend :8787 đã restart lên code mới, health + /api/normalize trả đúng.
+
+**Lưu ý:** server giờ import file `.ts` — cần Node >= 23.6 (type stripping mặc định); máy hiện Node v26.13.1. Script mới: `npm test`. Tests tự dọn device, có thể chạy lại thoải mái; không đụng dbg.mjs và smokesweep.mjs sẵn có.
+
+## Đợt: Minh bạch hóa "Scan all devices" (Layout Audit)
+
+**Bối cách (đã grill 2 vòng, user duyệt toàn bộ):** user phản ánh scan lần đầu ra lỗi, lần sau mọi device "ổn" một cách đáng ngờ, không có tính minh bạch. Điều tra code xác nhận 3 gốc: (1) `evalOnDevice` nuốt mọi lỗi về `null` và device lỗi bị bỏ im khỏi kết quả — trông y hệt "chưa quét"; (2) không có trạng thái riêng từng device, kết quả chỉ đổ một lần khi cả batch xong; (3) không kiểm tra trang đã load — quét trên DOM dở load cho kết quả giả.
+
+**Quyết định đã chốt:** state machine per-device (waiting/scanning/done/failed); lỗi hiển thị đỏ + retry thủ công, không auto-retry; chờ `document.readyState === 'complete'` qua seam eval (300ms/lần, tối đa ~10s, quá hạn vẫn quét nhưng gắn cảnh báo); điều hướng (loadAll/navAction/rerun/đổi engine) xóa kết quả device bị ảnh hưởng; kết quả đổ về streaming theo từng device; nút quét lại trên từng hàng; device thêm giữa chừng không tự quét; nhãn mới đủ 4 ngôn ngữ.
+
+**Code:**
+- `src/i18n.ts`: 6 key mới (auditScanning/Waiting/Failed/Retry/ScannedAt/NotReady) × en/vi/de/zh.
+- `src/ResponsivePreview.tsx`: type `AuditEntry` (status/result/at/notReady) thay `Record<string, AuditResult>`; `scanDevice(deviceId)` probe readyState rồi quét, mỗi bước setAuditData ngay (streaming); `runAudit` chỉ điều phối + auditBusy; `clearAuditFor` gắn vào loadAll, navAction, đổi engine, 2 nút rerun overlay; panel render 4 trạng thái + timestamp HH:MM + cảnh báo notReady + nút ↻ từng hàng.
+- `src/style.css`: `.audit-head-right`, `.audit-retry`, `.audit-retry-link`, `.audit-at`, `.audit-waiting` (pulse), `.audit-notready` (amber), `.audit-failed` (danger), keyframes `hi-pulse`.
+
+**Kiểm chứng:** tsc -b sạch; oxlint 0 errors; vite build OK. E2E Playwright qua UI thật :5173 + trang test :4472 (scratchpad e2e-audit.mjs) — 7/7 PASS: timestamp trên mọi hàng đã quét (4/4), phát hiện issue trên trang đã load, retry đủ từng hàng, reload-all xóa kết quả (stale), quét lẻ tái tạo kết quả, chặn eval → hiện "Quét lỗi" rõ ràng, retry từ trạng thái lỗi phục hồi được. Backend :8787 không đổi code trong đợt này; vite dev đã tắt sau e2e.
+
+## Đợt: TDD hiển thị — iPad mini không thao tác được, lag Firefox/WebKit trên trang động, chớp nền trắng
+
+**Yêu cầu:** "/tdd hãy test các chức năng hiển thị" với 3 hiện tượng user báo: (1) không thao tác được trên iPad mini, (2) Firefox/WebKit lag khi xem web động, lâu lâu nền trắng, (3) thi thoảng thấy nền trắng.
+
+### Gốc rễ (đã xác minh bằng đo, không đoán)
+1. **iPad mini chết cảm ứng:** frontend chỉ gửi `mobile=1` khi `device.type === 'mobile'` — tablet nhận `mobile=0` → server tạo context `hasTouch:false`, `maxTouchPoints:0`. Đồng thời toàn bộ input đi qua `mouse.down/up` nên cả iPhone cũng không bao giờ sinh touch event thật (site chỉ nghe touch thì chết).
+2. **Lag trên trang động:** `isActive()` chỉ tính input gần đây (1800ms). Trang tự vẽ lại liên tục (rAF/video/animation) không bao giờ có input → bị xếp vào idle 2fps, dù user đang nhìn. WebKit còn tệ vì native screencast của nó trần ~14fps.
+3. **Nền trắng:** server broadcast `meta loading:false` ngay tại `domcontentloaded` — trước first paint; frontend lại xóa overlay loading ngay trên frame nhị phân ĐẦU TIÊN nhận được. Frame trắng chưa paint của document mới lọt qua đúng khoảnh khắc chuyển trang.
+
+### Vòng TDD (script trong scratchpad, giữ lại làm regression)
+- **Loop A `loopA-ipad.mjs`:** mở device iPad (768x1024, mobile=0) + iPhone (390x844, mobile=1) qua WS :8787, trang click-counter + nút chỉ nhận touchstart + body 3000px. Kiểm 8 mục: context có touch (maxTouchPoints>0), wheel cuộn, click ăn, touch-only button ăn. Ban đầu ĐỎ (iPad maxTouchPoints=0, touches=0). **Fix:** `open()` tính `touch = mobile || ios` (iphone/ipad) → `isMobile`/`hasTouch` dùng `touch`; addInitScript maxTouchPoints gate theo `touch`; `input()` case down/up: thiết bị touch-capable ghi pendingTap ở down, nếu nhấc lên <60px trong 3s → `touchscreen.tap` (fallback mouse), drag vẫn đi đường mouse cũ. Kèm fix frontend dòng ~1564: tablet cũng gửi `mobile=1`. → 8/8 PASS.
+- **Loop B+C `loopBC-fps-white.mjs`:** trang rAF vẽ liên tục trên :4475, đo 10s/engine qua stream WS, tổng hợp fps + maxGap + đếm frame trắng (giải mã bằng canvas). Trước fix: mọi engine ~2fps (JANKY). **Fix:** `isActive() = input-gần-đây || paintActive()` (có frame mới trong 1200ms → `lastPaintAt` đóng dấu trong `emitFrame`); `startPaintWatcher()` 500ms/lần (chạy trong beginStreaming) chuyển castMode active/idle, bỏ engine không có screencast API (firefox) khỏi đường CDP kép; webkit dùng nó để chuyển native screencast ↔ pipeline stagger. → chromium 26.8 / firefox 87.9 / webkit 83.9 fps, maxGap ≤52ms, 0 frame trắng.
+- **Loop D `loopD-white-nav.mjs` (chuyển trang):** mở trang CÓ NỘI DUNG rồi reload, chụp toàn bộ frame WS kèm mốc meta, giải mã ngược đếm frame gần-trắng (>0.97) sau frame đầu tiên có nội dung. **Fix:** `waitPaintSettled()` chờ `document.readyState==='complete'` (waitForFunction, timeout 3s) trước khi broadcast `loading:false` + beginStreaming — áp cho `navigate()`, `navigateHistory()`, `reload()`. → 0 frame trắng trên wire.
+- **Loop E `loopE-slowpaint.mjs` (trang paint chậm 900ms):** trang nền xanh đậm nhưng ẩn nội dung 900ms — nếu server phát frame trắng sau `loading:false` thì UI chắc chắn chớp. → 0 frame trắng (server đã sạch); **không thêm tầng hold ở frontend/worker** vì không có vòng nào ĐỎ để biện minh cho code nóng trên đường frame (kỷ luật TDD: không thêm code không có test đỏ).
+
+### Kiểm chứng cuối
+- Loop A: 8/8 PASS (iPad mini + iPhone đều touch/click/scroll).
+- Loop B+C: chromium 26.8 / firefox 87.9 / webkit 83.9 fps — hết lag; 0 chớp trắng.
+- Loop D + E: 0 frame trắng quanh reload và trên trang slow-paint.
+- `npm test` 15/15; `tsc -b` sạch; oxlint 0 errors (2 warning exhaustive-deps có sẵn từ trước, không phải của đợt này); `vite build` OK.
+- Backend :8787 đã restart lên code mới. **Lưu ý:** frontend cần `npm run dev` mới thấy fix mobile/tablet.
+
+**Còn mở:** fps chromium ~27 trên trang rAF là do đường CDP screencast của chính chromium (trần ~30fps khi không focus); firefox/webkit đạt ~85fps là do pipeline stagger. Nếu cần chromium đều 60fps phải chuyển hẳn sang `page.screencast()` native — để lại đây làm việc tương lai.

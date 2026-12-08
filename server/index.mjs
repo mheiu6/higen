@@ -2,14 +2,19 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { WebSocketServer } from 'ws';
 import { chromium, firefox, webkit } from 'playwright';
+import { normalizeUrl as baseNormalizeUrl } from '../src/lib/normalizeUrl.ts';
 
 const PORT = Number(process.env.HIGEN_PORT || 8787);
 const MAX_DEVICES = 6;
+// How long a device with zero connected clients stays alive (reconnect grace
+// period) before it is closed and evicted from the map.
+const IDLE_DEVICE_CLOSE_MS = Number(process.env.HIGEN_IDLE_CLOSE_MS || 60000);
 const QUALITY_ACTIVE = 58;
 const QUALITY_SETTLED = 78;
 const QUALITY_CRISP = 92;
@@ -21,6 +26,7 @@ const ACTIVE_FRAME_MS = Math.round(1000 / CAST_FPS_ACTIVE);
 const IDLE_FRAME_MS = Math.round(1000 / CAST_FPS_IDLE);
 const IDLE_EVERY_NTH_FRAME = 15;
 const ACTIVE_WINDOW_MS = 1800;
+const PAINT_ACTIVE_WINDOW_MS = 1200;
 const REPAINT_MS_IDLE = 250;
 // A genuinely blank (uniform-color) frame compresses to a size proportional to
 // its pixel count, so the "is this frame blank?" heuristic must scale with the
@@ -202,6 +208,8 @@ class Device {
     this.busy = false;
     this.url = '';
     this.lastInputAt = 0;
+    this.lastPaintAt = 0;
+    this.paintTimer = null;
     this.blankStreak = 0;
     this.fallback = false;
     this.castMode = null;
@@ -406,6 +414,12 @@ class Device {
     const b = await getBrowser(this.browserName);
     this.browser = PERSIST && persistContext && this.withCdp() ? persistContext : b;
     const mobile = !!this.spec.isMobile;
+    // iOS presets are touch-only devices in the real world. The frontend only
+    // sets isMobile for type 'mobile', so tablets arrived here with hasTouch:
+    // false — an iPad context with maxTouchPoints 0 where every touch-gated
+    // interaction on the page was dead.
+    const ios = this.spec.family === 'iphone' || this.spec.family === 'ipad';
+    const touch = mobile || ios;
     if (PERSIST && persistContext && this.withCdp()) {
       // Shared persistent profile: every panel is a page in one context, so
       // cookies and localStorage survive restarts (and are shared between
@@ -421,13 +435,13 @@ class Device {
         // so frame dimensions stay at the CSS size while rendering is sharper.
         deviceScaleFactor: Math.max(1, Math.min(4, Number(this.spec.dpr) || 1)),
         // Firefox has no mobile emulation: passing isMobile there throws.
-        isMobile: mobile && this.browserName !== 'firefox' ? mobile : undefined,
-        hasTouch: mobile,
+        isMobile: touch && this.browserName !== 'firefox' ? touch : undefined,
+        hasTouch: touch,
         ignoreHTTPSErrors: true,
         // Real device identity per engine (iPhone Safari on iOS presets, etc.).
         userAgent: identityUserAgent(this.browserName, this.spec, String(b.version() || '')) || undefined,
       });
-      if (mobile) {
+      if (touch) {
         // Headless webkit/firefox report maxTouchPoints 0 even with hasTouch,
         // which breaks touch-capability probes on mobile panels. Minimal
         // patch; no bindings are exposed to the page. Registered before the
@@ -453,7 +467,10 @@ class Device {
       }
     });
     this.cdp = this.withCdp() ? await this.context.newCDPSession(this.page) : null;
-    if (this.cdp && this.sharedProfile && mobile) {
+    // Touch-capable devices get real tap gestures for down/up input pairs.
+    this.touchCapable = touch;
+    this.pendingTap = null;
+    if (this.cdp && this.sharedProfile && touch) {
       // A shared persistent context cannot set isMobile/hasTouch per page, so
       // touch emulation is applied through CDP for this page only.
       await this.cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }).catch(() => {});
@@ -656,8 +673,17 @@ class Device {
     }
   }
 
+  // The page paints on its own: animations, videos, spinners, live feeds.
+  // Fresh streamed content counts as activity just like user input does —
+  // otherwise a self-painting page streams at the idle 2fps and every dynamic
+  // site looks laggy even though the pipeline can do 25.
+  paintActive() {
+    return Date.now() - (this.lastPaintAt || 0) < PAINT_ACTIVE_WINDOW_MS;
+  }
+
   isActive() {
-    return Date.now() - this.lastInputAt < ACTIVE_WINDOW_MS;
+    if (Date.now() - this.lastInputAt < ACTIVE_WINDOW_MS) return true;
+    return this.paintActive();
   }
 
   hasVisibleClients() {
@@ -821,6 +847,7 @@ class Device {
       if (hash === this.lastHash) return;
       this.lastHash = hash;
     }
+    this.lastPaintAt = Date.now();
     this.lastEmitAt = Date.now();
     this.lastEmitQuality = this.castMode === 'active' ? QUALITY_ACTIVE : QUALITY_SETTLED;
     this.framesSent++;
@@ -1080,6 +1107,7 @@ class Device {
     this.fallback = false;
     if (!this.hasVisibleClients()) return;
     await this.startCast(this.isActive() ? 'active' : 'idle');
+    this.startPaintWatcher();
     if (this.castMode === null) {
       if (this.withCdp()) this.startCapture();
       else {
@@ -1096,7 +1124,27 @@ class Device {
     }, 250);
   }
 
+  startPaintWatcher() {
+    // CDP engines: flip screencast between active/idle. Non-CDP engines with a
+    // native screencast (WebKit) flip between that and the stagger pipeline —
+    // WebKit's native stream tops out around 14fps, the stagger pipeline does
+    // ~25. Firefox/Webview without screencast are driven by the poll loop, and
+    // for them this watcher is a no-op (startCast switches nothing).
+    clearInterval(this.paintTimer);
+    this.paintTimer = setInterval(() => {
+      if (!this.page || this.fallback || !this.hasVisibleClients()) return;
+      // Engines without any screencast API (Firefox) are driven by the poll
+      // loop — switching modes there would only add a second pipeline.
+      if (!this.withCdp() && !this.page.screencast) return;
+      // keyboardOpen keeps active cast alive (mirrors scheduleSettle).
+      const want = this.isActive() || this.keyboardOpen ? 'active' : 'idle';
+      if (want !== this.castMode && !this.startingCast) void this.startCast(want);
+    }, 500);
+  }
+
   async endStreaming() {
+    clearInterval(this.paintTimer);
+    this.paintTimer = null;
     clearTimeout(this.initialFrameTimer);
     clearTimeout(this.settleTimer);
     clearTimeout(this.flushTimer);
@@ -1171,6 +1219,17 @@ class Device {
     return this.stats;
   }
 
+  // The first frames of a freshly navigated document are often an unpainted
+  // white page; streaming them immediately reads as a white flash. Wait for
+  // readyState 'complete' (capped) before declaring the load done — the
+  // loading overlay covers that period instead of flashing white.
+  async waitPaintSettled(timeoutMs = 3000) {
+    if (!this.page) return;
+    await this.page
+      .waitForFunction(() => document.readyState === 'complete', undefined, { timeout: timeoutMs })
+      .catch(() => {});
+  }
+
   async navigate(url) {
     if (!this.page) return;
     this.url = url;
@@ -1179,8 +1238,7 @@ class Device {
     this.broadcast({ type: 'meta', url, loading: true, paused: false });
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      // First paint as soon as the DOM is ready — do not wait for the full
-      // 'load' event (images/fonts) before the stream starts.
+      await this.waitPaintSettled();
       this.broadcast({ type: 'meta', url: this.page.url(), loading: false, paused: false });
       this.beginStreaming().catch(() => {});
       await this.page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
@@ -1248,6 +1306,13 @@ class Device {
           }
           break;
         case 'down':
+          if (this.touchCapable) {
+            // A touch-only device has no mouse: defer to 'up', which becomes a
+            // real tap (touchstart/touchend/click) when the pointer barely
+            // moved, and falls back to the mouse path only for drags.
+            this.pendingTap = { x: px, y: py, t: Date.now() };
+            break;
+          }
           if (px !== this.lastMouseX || py !== this.lastMouseY) {
             this.lastMouseX = px;
             this.lastMouseY = py;
@@ -1256,6 +1321,20 @@ class Device {
           await p.mouse.down({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
           break;
         case 'up':
+          if (this.touchCapable && this.pendingTap) {
+            const tap = this.pendingTap;
+            this.pendingTap = null;
+            const dist = Math.hypot(px - tap.x, py - tap.y);
+            if (dist < 60 && Date.now() - tap.t < 3000) {
+              await p.touchscreen.tap(px, py).catch(async () => {
+                // Engines without touchscreen support: plain mouse click.
+                await p.mouse.down({ button: 'left' }).catch(() => {});
+                await p.mouse.up({ button: 'left' }).catch(() => {});
+              });
+              break;
+            }
+            // Far apart or slow: it was a drag — finish it on the mouse path.
+          }
           if (px !== this.lastMouseX || py !== this.lastMouseY) {
             this.lastMouseX = px;
             this.lastMouseY = py;
@@ -1340,6 +1419,7 @@ class Device {
     await this.endStreaming();
     this.broadcast({ type: 'meta', url: this.page.url(), loading: true });
     await (delta < 0 ? this.page.goBack({ timeout: 20000 }) : this.page.goForward({ timeout: 20000 })).catch(() => {});
+    await this.waitPaintSettled();
     this.broadcast({ type: 'meta', url: this.page.url(), loading: false });
     await this.beginStreaming();
   }
@@ -1355,6 +1435,7 @@ class Device {
       await this.page.evaluate((pos) => window.scrollTo(pos.x, pos.y), scrollPos).catch(() => {});
     }
     this.navigatingProgrammatically = false;
+    await this.waitPaintSettled();
     this.broadcast({ type: 'meta', url: this.page.url(), loading: false });
     await this.beginStreaming();
   }
@@ -1402,6 +1483,110 @@ function sendBinary(ws, buf) {
   try {
     if (ws.readyState === 1) ws.send(buf);
   } catch {}
+}
+
+// --- AI CSS fixer (Gemini, optional) ----------------------------------------
+// Set GEMINI_API_KEY (env var or .env next to package.json) to enable the
+// audit panel's "Fix with AI" button. The key stays server-side; the browser
+// only ever talks to POST /api/ai/fix. Models are tried in order until one
+// answers (Google rotates and retires model names frequently).
+try {
+  for (const line of readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.env'), 'utf8').split('\n')) {
+    const m = line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
+} catch {}
+
+const AI_MODELS = [
+  ...(process.env.GEMINI_MODEL || 'gemini-3-flash-preview').split(',').map((s) => s.trim()),
+  'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
+].filter((m, i, a) => m && a.indexOf(m) === i);
+
+const aiPrompt = (p) => `Fix a responsive layout issue. Reply with JSON only: {"css":"<minimal CSS>","explain":"<max 2 short sentences>"}.
+Rules: scope every rule to the given selector; prefer small fixes (overflow, flex, width, font-size, contrast); no !important unless unavoidable; never touch anything outside the given element.
+Page URL: ${p.url}
+Viewport: ${p.vw}x${p.vh}px
+Issue [${p.kind}/${p.sev}]: ${p.detail}
+Selector: ${p.selector}
+Computed styles: ${p.styles}
+HTML: ${p.html}`;
+
+// Models occasionally emit raw newlines inside JSON string literals (illegal
+// JSON). Escape control characters inside strings and retry before giving up.
+function lenientJsonParse(s) {
+  try {
+    return JSON.parse(s);
+  } catch {}
+  let out = '';
+  let inStr = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr && ch === '\\') {
+      out += ch + (s[i + 1] || '');
+      i++;
+      continue;
+    }
+    if (ch === '"') inStr = !inStr;
+    const code = ch.charCodeAt(0);
+    if (inStr && code < 32) {
+      out += code === 10 ? '\\n' : code === 13 ? '' : '\\t';
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out);
+}
+
+async function aiFixCss(body) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY is not set (add it to .env)');
+  const prompt = aiPrompt({
+    url: String(body.url || '').slice(0, 200),
+    vw: Number(body.vw) || 0,
+    vh: Number(body.vh) || 0,
+    kind: String(body.kind || ''),
+    sev: String(body.sev || ''),
+    detail: String(body.detail || '').slice(0, 200),
+    selector: String(body.selector || '').slice(0, 200),
+    styles: JSON.stringify(body.styles || {}).slice(0, 1200),
+    html: String(body.html || '').slice(0, 500),
+  });
+  let lastErr = '';
+  for (const model of AI_MODELS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            // Gemini 3 spends thinking tokens from this budget — 512 left only
+            // 8 tokens for the actual JSON. Keep it generous; output is tiny.
+            generationConfig: { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: 'application/json' },
+          }),
+        },
+      );
+      const j = await r.json().catch(() => null);
+      if (!r.ok) {
+        lastErr = (j && j.error && j.error.message) || `HTTP ${r.status}`;
+        // 404 retired model, 429 rate-limited, 503 overloaded — the next candidate may work.
+        if (r.status === 404 || r.status === 429 || r.status === 503) continue;
+        throw new Error(lastErr);
+      }
+      const parts = (j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+      const text = parts.map((p) => p.text || '').join('');
+      const parsed = lenientJsonParse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, ''));
+      return { css: String(parsed.css || '').slice(0, 4000), explain: String(parsed.explain || '').slice(0, 600), model };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(lastErr || 'No Gemini model available');
 }
 
 function readBody(req) {
@@ -1521,13 +1706,7 @@ function isForbiddenTarget(u) {  const host = u.hostname.toLowerCase();
 }
 
 function normalizeUrl(raw) {
-  let trimmed = String(raw || '').trim();
-  if (!trimmed) throw new Error('URL is empty');
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) trimmed = `http://${trimmed}`;
-  const u = new URL(trimmed);
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new Error('Only http:// and https:// URLs are allowed');
-  }
+  const u = new URL(baseNormalizeUrl(raw));
   if (isForbiddenTarget(u)) throw new Error('Private network addresses are blocked');
   return u.toString();
 }
@@ -1605,6 +1784,10 @@ const server = http.createServer(async (req, res) => {
       const key = deviceKey(body.sessionId, body.deviceId);
       const previous = devices.get(key);
       if (previous) {
+        if (previous.closeTimer) {
+          clearTimeout(previous.closeTimer);
+          previous.closeTimer = null;
+        }
         await previous.close();
         devices.delete(key);
       }
@@ -1696,6 +1879,15 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: false, error: String(err.message || err).slice(0, 500) });
       }
     }
+    if (url.pathname === '/api/ai/fix' && req.method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const out = await aiFixCss(body);
+        return json(res, 200, { ok: true, ...out });
+      } catch (err) {
+        return json(res, 200, { ok: false, error: String(err.message || err).slice(0, 300) });
+      }
+    }
     return json(res, 404, { error: 'Not found' });
   } catch (err) {
     return json(res, 400, { error: String(err.message || err) });
@@ -1729,9 +1921,20 @@ server.on('upgrade', (req, socket, head) => {
     (async () => {
       let dev = devices.get(key);
       if (!dev) {
+        // The WS path creates devices just like /api/device/open, so it must
+        // enforce the same cap — otherwise leaked WS clients fill the map and
+        // every later open fails with "Device limit reached".
+        if (devices.size >= MAX_DEVICES) {
+          throw new Error(`Device limit reached (${MAX_DEVICES}). Close one first.`);
+        }
         dev = new Device(sessionId, deviceId, spec);
         devices.set(key, dev);
         await dev.open(null, browserName);
+      }
+      // A reconnecting client cancels the pending post-disconnect cleanup.
+      if (dev.closeTimer) {
+        clearTimeout(dev.closeTimer);
+        dev.closeTimer = null;
       }
       dev.clients.add(ws);
       dev.clientVisibility.set(ws, true);
@@ -1753,7 +1956,19 @@ server.on('upgrade', (req, socket, head) => {
         dev.clients.delete(ws);
         dev.clientVisibility.delete(ws);
         dev.clientDebug.delete(ws);
-        if (!dev.hasVisibleClients()) dev.endStreaming().catch(() => {});
+        if (!dev.hasVisibleClients()) {
+          dev.endStreaming().catch(() => {});
+          // Keep the device for a short grace period so a page refresh (same
+          // sessionId:deviceId) reconnects to it, but never leak it forever:
+          // leaked entries filled the map and tripped the device limit.
+          dev.closeTimer = setTimeout(() => {
+            if (dev.clients.size === 0 && devices.get(key) === dev) {
+              devices.delete(key);
+              dev.close().catch(() => {});
+            }
+          }, IDLE_DEVICE_CLOSE_MS);
+          dev.closeTimer.unref?.();
+        }
       });
     })().catch((err) => {
       try {

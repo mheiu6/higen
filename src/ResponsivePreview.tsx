@@ -5,11 +5,13 @@ import { LANGS, WSDICTS, setLang, useLang } from './i18n';
 import { VirtualKeyboard } from './VirtualKeyboard';
 import {
   IconArrowsVertical,
+  IconAudit,
   IconChevronLeft,
   IconChevronRight,
   IconChevronsLeft,
   IconCursorClick,
   IconDevices,
+  IconDiff,
   IconEdit,
   IconEyeOff,
   IconKeyboard,
@@ -20,9 +22,13 @@ import {
   IconReload,
   IconRotate,
   IconSave,
+  IconSparkle,
   IconSun,
   IconUnlink,
 } from './icons';
+import { baselineGet, baselinePut } from './baselineStore';
+import type { StoredBaseline } from './baselineStore';
+import { normalizeUrl } from './lib/normalizeUrl';
 
 export type { DevicePreset };
 export { DEVICE_PRESETS };
@@ -41,18 +47,248 @@ type EditSel = {
   hasChildren: boolean;
 };
 
-export const DEFAULT_URL = 'http://localhost:3000';
-
-const normalizeUrl = (raw: string): string => {
-  const trimmed = raw.trim();
-  if (!trimmed) throw new Error('URL is empty');
-  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `http://${trimmed}`;
-  const u = new URL(withScheme);
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new Error('Only http:// and https:// URLs are allowed');
-  }
-  return u.toString();
+// ---------------------------------------------------------------------------
+// Layout audit: in-page checks executed per device through /api/device/eval.
+type AuditIssue = {
+  kind: 'pageOverflowX' | 'overflowX' | 'textClip' | 'overlap' | 'contrast';
+  sev: 'error' | 'warn';
+  detail: string;
+  path: string;
+  rect: { x: number; y: number; w: number; h: number };
+  snippet: string;
 };
+type AuditResult = {
+  vw: number;
+  vh: number;
+  issues: AuditIssue[];
+  counts: { error: number; warn: number };
+};
+
+// Per-device audit lifecycle: 'waiting' = probing page readiness, 'scanning' =
+// expression running, 'done'/'failed' = terminal states. A failed scan must
+// never look like "not scanned yet".
+type AuditEntry = {
+  status: 'waiting' | 'scanning' | 'done' | 'failed';
+  result?: AuditResult;
+  at?: number;
+  notReady?: boolean;
+};
+
+// Runs inside the audited page. Bounds: element walk capped, per-kind caps,
+// viewport-proximity filter, so big apps stay well under the eval limits.
+const AUDIT_EXPRESSION = `(() => {
+  const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+  const issues = [];
+  const cap = { overflowX: 10, textClip: 10, overlap: 8, contrast: 8 };
+  const n = { overflowX: 0, textClip: 0, overlap: 0, contrast: 0 };
+  const push = (i) => { if (n[i.kind] >= cap[i.kind]) return; n[i.kind]++; issues.push(i); };
+  const sel = (el) => {
+    const parts = [];
+    let e = el;
+    for (let d = 0; e && e.tagName !== 'BODY' && d < 5; d++, e = e.parentElement) {
+      let p = e.tagName.toLowerCase();
+      if (e.id) { parts.unshift(p + '#' + e.id); break; }
+      const par = e.parentElement;
+      if (par) {
+        const sibs = Array.from(par.children).filter((c) => c.tagName === e.tagName);
+        if (sibs.length > 1) p += ':nth-of-type(' + (sibs.indexOf(e) + 1) + ')';
+      }
+      parts.unshift(p);
+    }
+    return parts.join(' > ') || 'body';
+  };
+  const snippet = (el) => {
+    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls;
+  };
+  const rectOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const near = (r) => r.bottom > -50 && r.top < vh + 50 && r.right > -50 && r.left < vw + 50;
+  if (document.documentElement.scrollWidth > vw + 1) {
+    issues.push({ kind: 'pageOverflowX', sev: 'error', detail: 'scrollWidth ' + document.documentElement.scrollWidth + ' > viewport ' + vw, path: 'html', rect: { x: 0, y: 0, w: vw, h: Math.min(vh, 60) }, snippet: 'document' });
+  }
+  const all = document.body ? document.body.querySelectorAll('*') : [];
+  const interactives = [];
+  const textEls = [];
+  for (const el of all) {
+    if (issues.length > 60) break;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || !near(r)) continue;
+    const interactive = el.matches('a,button,input,select,textarea,label,[role="button"],[role="link"],[onclick]');
+    if (interactive) interactives.push(el);
+    const ownText = Array.from(el.childNodes).some((c) => c.nodeType === 3 && c.textContent.trim());
+    if (ownText) textEls.push({ el, cs, r });
+    if (n.overflowX < cap.overflowX && r.right > vw + 1 && cs.position !== 'fixed') {
+      push({ kind: 'overflowX', sev: 'error', detail: 'right edge ' + Math.round(r.right) + 'px > viewport ' + vw + 'px', path: sel(el), rect: rectOf(el), snippet: snippet(el) });
+    }
+    if (n.textClip < cap.textClip && ownText && el.scrollWidth > el.clientWidth + 1) {
+      const ov = cs.overflowX || cs.overflow;
+      if (ov === 'hidden' || ov === 'clip' || cs.textOverflow === 'ellipsis') {
+        push({ kind: 'textClip', sev: 'warn', detail: 'text clipped: content ' + el.scrollWidth + 'px in ' + el.clientWidth + 'px box', path: sel(el), rect: rectOf(el), snippet: snippet(el) });
+      }
+    }
+    if (n.contrast < cap.contrast && ownText && r.width > 0) {
+      const fg = cs.color;
+      let bg = 'rgba(0, 0, 0, 0)';
+      let p = el;
+      for (let d = 0; p && d < 8; d++, p = p.parentElement) {
+        const c = getComputedStyle(p).backgroundColor;
+        if (c && !/rgba\\(0, 0, 0, 0\\)/.test(c)) { bg = c; break; }
+      }
+      const parse = (s) => (s.match(/[\\d.]+/g) || [255, 255, 255, 1]).map(Number);
+      const F = parse(fg), B = parse(bg);
+      const lum = (R, G, Bl) => {
+        const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * f(R) + 0.7152 * f(G) + 0.0722 * f(Bl);
+      };
+      const a = B.length > 3 ? B[3] : 1;
+      const mix = (c) => Math.round(c * a + 255 * (1 - a));
+      const l1 = lum(F[0], F[1], F[2]), l2 = lum(mix(B[0]), mix(B[1]), mix(B[2]));
+      const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      const big = parseFloat(cs.fontSize) >= 24 || (parseFloat(cs.fontSize) >= 18.66 && /bold|[6-9]00/.test(cs.fontWeight));
+      const need = big ? 3 : 4.5;
+      if (ratio < need) {
+        push({ kind: 'contrast', sev: 'warn', detail: 'contrast ' + ratio.toFixed(2) + ':1 (need ' + need + ':1) ' + fg + ' on ' + bg, path: sel(el), rect: rectOf(el), snippet: snippet(el) });
+      }
+    }
+  }
+  const inter = interactives.slice(0, 150);
+  for (let i = 0; i < inter.length && n.overlap < cap.overlap; i++) {
+    for (let j = i + 1; j < inter.length && n.overlap < cap.overlap; j++) {
+      const a = inter[i], b = inter[j];
+      if (a.contains(b) || b.contains(a)) continue;
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      const ox = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+      const oy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+      if (ox > 2 && oy > 2) {
+        const area = ox * oy;
+        const minArea = Math.min(ra.width * ra.height, rb.width * rb.height);
+        if (area > minArea * 0.4) {
+          push({ kind: 'overlap', sev: 'error', detail: snippet(a) + ' overlaps ' + snippet(b) + ' (' + Math.round((area / minArea) * 100) + '%)', path: sel(b), rect: rectOf(b), snippet: snippet(b) });
+        }
+      }
+    }
+  }
+  const counts = { error: 0, warn: 0 };
+  for (const i of issues) counts[i.sev]++;
+  return { vw, vh, issues, counts };
+})()`;
+
+// Injects a temporary highlight box for an audit issue (or removes previous).
+const AUDIT_HIGHLIGHT_EXPRESSION = (issue: AuditIssue) =>
+  `(() => {
+    document.getElementById('higen-audit-hl')?.remove();
+    let target = null;
+    try { target = document.querySelector(${JSON.stringify(issue.path)}); } catch (e) {}
+    const box = document.createElement('div');
+    box.id = 'higen-audit-hl';
+    const r = target ? target.getBoundingClientRect() : { x: ${issue.rect.x}, y: ${issue.rect.y}, width: ${issue.rect.w}, height: ${issue.rect.h} };
+    box.style.cssText = 'position:fixed;left:' + Math.max(0, r.x) + 'px;top:' + Math.max(0, r.y) +
+      'px;width:' + r.width + 'px;height:' + r.height +
+      'px;outline:3px solid #e11d48;outline-offset:2px;background:rgba(225,29,72,.12);z-index:2147483647;pointer-events:none;border-radius:2px;';
+    document.body.appendChild(box);
+    if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setTimeout(() => box.remove(), 3000);
+    return true;
+  })()`;
+
+// Gathers compact fix context for one audit issue (AI CSS fixer): outerHTML
+// snippet plus the computed-style subset the model needs. Deliberately tiny —
+// the request body stays ~1-2KB instead of shipping a screenshot.
+const FIX_CONTEXT_EXPRESSION = (sel: string) => `(() => {
+  let el = null;
+  try { el = document.querySelector(${JSON.stringify(sel)}); } catch (e) {}
+  if (!el) return null;
+  const cs = getComputedStyle(el);
+  const props = ['display','position','width','height','overflowX','overflowY','flexDirection','flexWrap','gap','fontSize','fontWeight','color','backgroundColor','whiteSpace','textOverflow','boxSizing','marginRight','paddingRight','minWidth'];
+  const styles = {};
+  for (const p of props) styles[p] = cs[p];
+  let html = el.outerHTML || '';
+  if (html.length > 400) html = html.slice(0, 400) + '…';
+  const par = el.parentElement;
+  return {
+    vw: document.documentElement.clientWidth,
+    vh: document.documentElement.clientHeight,
+    href: location.href,
+    html,
+    styles,
+    parent: par ? par.tagName.toLowerCase() + ' (' + Array.from(par.children).length + ' children)' : '',
+  };
+})()`;
+
+// Pixel diff of two screenshots: A rendered in soft grayscale, pixels that
+// differ beyond a per-channel sum tolerance in signal red. Shared by the
+// engine diff and the baseline compare. B is resampled to A's size first so
+// rotation/resize never crashes the compare.
+const pixelDiff = async (blobA: Blob, blobB: Blob) => {
+  const [imgA, imgB0] = await Promise.all([createImageBitmap(blobA), createImageBitmap(blobB)]);
+  let imgB = imgB0;
+  if (imgB0.width !== imgA.width || imgB0.height !== imgA.height) {
+    const c = document.createElement('canvas');
+    c.width = imgA.width;
+    c.height = imgA.height;
+    c.getContext('2d')!.drawImage(imgB0, 0, 0, c.width, c.height);
+    imgB0.close();
+    imgB = await createImageBitmap(c);
+  }
+  const w = imgA.width;
+  const h = imgA.height;
+  const ca = document.createElement('canvas');
+  ca.width = w;
+  ca.height = h;
+  const ctxA = ca.getContext('2d')!;
+  ctxA.drawImage(imgA, 0, 0, w, h);
+  const cb = document.createElement('canvas');
+  cb.width = w;
+  cb.height = h;
+  const ctxB = cb.getContext('2d')!;
+  ctxB.drawImage(imgB, 0, 0, w, h);
+  const pa = ctxA.getImageData(0, 0, w, h).data;
+  const pb = ctxB.getImageData(0, 0, w, h).data;
+  const out = ctxA.createImageData(w, h);
+  const po = out.data;
+  let count = 0;
+  for (let i = 0; i < pa.length; i += 4) {
+    const d =
+      Math.abs(pa[i] - pb[i]) + Math.abs(pa[i + 1] - pb[i + 1]) + Math.abs(pa[i + 2] - pb[i + 2]);
+    if (d > 30) {
+      count++;
+      po[i] = 225;
+      po[i + 1] = 29;
+      po[i + 2] = 72;
+      po[i + 3] = 255;
+    } else {
+      const g = (pa[i] * 299 + pa[i + 1] * 587 + pa[i + 2] * 114) / 1000;
+      po[i] = po[i + 1] = po[i + 2] = g;
+      po[i + 3] = 255;
+    }
+  }
+  imgA.close();
+  imgB.close();
+  return { pct: Math.round((count / (w * h)) * 10000) / 100, count, w, h, diff: out };
+};
+
+// Downscale a screenshot before baseline storage to keep IndexedDB usage low.
+const downscaleBlob = async (blob: Blob, maxW: number): Promise<Blob> => {
+  const img = await createImageBitmap(blob);
+  if (img.width <= maxW) {
+    img.close();
+    return blob;
+  }
+  const c = document.createElement('canvas');
+  c.width = maxW;
+  c.height = Math.round((img.height * maxW) / img.width);
+  c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
+  img.close();
+  return await new Promise<Blob>((resolve) => c.toBlob((b) => resolve(b || blob), 'image/png'));
+};
+
+
+export const DEFAULT_URL = 'http://localhost:3000';
 
 interface ResponsivePreviewProps {
   onBack: () => void;
@@ -207,12 +443,43 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     const url = activeUrlRef.current;
     const device = devicesRef.current.find((d) => d.id === id);
     if (url && device) setTimeout(() => connect(device, url), 0);
+    clearAuditFor([id]);
   };
   const [measureOn, setMeasureOn] = useState(false);
   const [mediaOn, setMediaOn] = useState(false);
   const [measureBoxes, setMeasureBoxes] = useState<Record<string, { x: number; y: number; w: number; h: number; label: string } | null>>({});
   const [mediaData, setMediaData] = useState<Record<string, { dir: 'min' | 'max'; value: number }[]>>({});
   const [editMode, setEditMode] = useState(false);
+  const [auditOn, setAuditOn] = useState(false);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditData, setAuditData] = useState<Record<string, AuditEntry>>({});
+  // Navigation invalidates audit results: the numbers no longer describe the
+  // page the user is looking at, so drop them instead of showing stale data.
+  const clearAuditFor = useCallback((ids: string[]) => {
+    setAuditData((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of ids) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+  const [diffOn, setDiffOn] = useState(false);
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffA, setDiffA] = useState('');
+  const [diffB, setDiffB] = useState('');
+  // AI CSS fixer (audit panel): one request at a time, latest answer shown.
+  const [aiBusyFor, setAiBusyFor] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<{ deviceId: string; kind: string; css: string; explain: string; model: string } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  // Visual-regression baselines (diff panel), one per device.
+  const [blDevice, setBlDevice] = useState('');
+  const [blInfo, setBlInfo] = useState<{ ts: number; url: string } | null>(null);
+  const [blBusy, setBlBusy] = useState<'save' | 'compare' | null>(null);
   const [sel, setSel] = useState<EditSel | null>(null);
   const [editTextDraft, setEditTextDraft] = useState('');
   // DevTools sidebar (Dot 13): DOM tree + per-declaration inline style editing.
@@ -692,6 +959,267 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     }
   }, []);
 
+  // --- Layout audit ---------------------------------------------------------
+  // Audits one device end to end, streaming each state change into the panel
+  // as it happens (no batch wait). Failures land in a visible 'failed' state.
+  const scanDevice = useCallback(
+    async (deviceId: string) => {
+      const setEntry = (entry: AuditEntry) => setAuditData((prev) => ({ ...prev, [deviceId]: entry }));
+      setEntry({ status: 'waiting' });
+      // A scan on a half-loaded DOM produces garbage (fake errors or fake
+      // clean), so wait for document.readyState === 'complete' first. Keep
+      // probing through the same eval seam; cold-start devices just report
+      // null and keep the loop going. After ~10s scan anyway but flag it.
+      let ready = false;
+      for (let i = 0; i < 34 && !ready; i++) {
+        const rs = await evalOnDevice(deviceId, 'document.readyState');
+        if (rs === 'complete') ready = true;
+        else await new Promise((r) => setTimeout(r, 300));
+      }
+      setEntry({ status: 'scanning', notReady: !ready });
+      const res = (await evalOnDevice(deviceId, AUDIT_EXPRESSION)) as AuditResult | null;
+      if (res && Array.isArray(res.issues) && res.counts) {
+        setEntry({ status: 'done', result: res, at: Date.now(), notReady: !ready });
+      } else {
+        setEntry({ status: 'failed', notReady: !ready });
+      }
+    },
+    [evalOnDevice],
+  );
+
+  const runAudit = useCallback(async () => {
+    setAuditBusy(true);
+    try {
+      // Devices added mid-scan are intentionally skipped (Q5): they show as
+      // "not scanned" and can be scanned individually from their row.
+      await Promise.all(devicesRef.current.map((device) => scanDevice(device.id)));
+    } finally {
+      setAuditBusy(false);
+    }
+  }, [scanDevice]);
+
+  const highlightIssue = useCallback(
+    async (deviceId: string, issue: AuditIssue) => {
+      await evalOnDevice(deviceId, AUDIT_HIGHLIGHT_EXPRESSION(issue));
+    },
+    [evalOnDevice],
+  );
+
+  // --- Engine diff ----------------------------------------------------------
+  const fetchShot = useCallback(
+    async (deviceId: string): Promise<Blob | null> => {
+      try {
+        const r = await fetch(`/api/device?action=screenshot&sessionId=${sessionId.current}&deviceId=${encodeURIComponent(deviceId)}`);
+        if (!r.ok) return null;
+        const j = (await r.json()) as { ok?: boolean; data?: string };
+        if (!j.ok || !j.data) return null;
+        const bin = atob(j.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: 'image/png' });
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  const diffUrls = useRef<string[]>([]);
+  const trackUrl = (url: string) => {
+    diffUrls.current.push(url);
+    return url;
+  };
+  useEffect(() => () => diffUrls.current.forEach((u) => URL.revokeObjectURL(u)), []);
+
+  const [diffResult, setDiffResult] = useState<{ urlA: string; urlB: string; pct: number; count: number; w: number; h: number; diff: ImageData; via: 'engine' | 'baseline' } | null>(null);
+  const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const runDiff = useCallback(async () => {
+    if (!diffA || !diffB || diffA === diffB) return;
+    setDiffBusy(true);
+    try {
+      const [blobA, blobB] = await Promise.all([fetchShot(diffA), fetchShot(diffB)]);
+      if (!blobA || !blobB) {
+        showToast(t.backendError);
+        return;
+      }
+      setDiffResult({
+        urlA: trackUrl(URL.createObjectURL(blobA)),
+        urlB: trackUrl(URL.createObjectURL(blobB)),
+        via: 'engine',
+        ...(await pixelDiff(blobA, blobB)),
+      });
+    } finally {
+      setDiffBusy(false);
+    }
+  }, [diffA, diffB, fetchShot, showToast, t.backendError]);
+
+  // Paint the composed diff onto the visible canvas once the result lands.
+  useEffect(() => {
+    if (!diffResult || !diffCanvasRef.current) return;
+    const canvas = diffCanvasRef.current;
+    canvas.width = diffResult.w;
+    canvas.height = diffResult.h;
+    canvas.getContext('2d')!.putImageData(diffResult.diff, 0, 0);
+  }, [diffResult]);
+
+  // Same-size candidates for the diff pickers (effective, rotation-aware).
+  const diffCandidates = useMemo(() => {
+    const byId = new Map(devices.map((d) => [d.id, effDevice(d)]));
+    const sizeOf = (id: string) => {
+      const d = byId.get(id);
+      return d ? `${d.width}x${d.height}` : '';
+    };
+    const pool = devices.filter((d) => devices.filter((o) => sizeOf(o.id) === sizeOf(d.id)).length >= 2);
+    return pool;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devices, states]);
+
+  useEffect(() => {
+    if (!diffOn) return;
+    const pool = diffCandidates;
+    if (pool.length >= 2 && (!diffA || !diffB || !pool.some((d) => d.id === diffA) || !pool.some((d) => d.id === diffB))) {
+      setDiffA(pool[0].id);
+      setDiffB(pool[1].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [diffOn, diffCandidates]);
+
+  // --- Visual-regression baselines (per device, IndexedDB) -------------------
+  useEffect(() => {
+    if (!diffOn || !blDevice) {
+      setBlInfo(null);
+      return;
+    }
+    let alive = true;
+    void baselineGet(blDevice)
+      .then((b: StoredBaseline | null) => {
+        if (alive) setBlInfo(b ? { ts: b.ts, url: b.url } : null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [diffOn, blDevice]);
+
+  const saveBaseline = useCallback(async () => {
+    if (!blDevice || blBusy) return;
+    setBlBusy('save');
+    try {
+      const blob = await fetchShot(blDevice);
+      if (!blob) {
+        showToast(t.backendError);
+        return;
+      }
+      // Store at most 1024px wide: keeps each baseline in the ~100-300KB range
+      // while staying sharp enough for a meaningful pixel diff.
+      const slim = await downscaleBlob(blob, 1024);
+      const href = (await evalOnDevice(blDevice, 'location.href')) as string | null;
+      await baselinePut(blDevice, { blob: slim, ts: Date.now(), url: typeof href === 'string' ? href : '' });
+      const b = await baselineGet(blDevice).catch(() => null);
+      setBlInfo(b ? { ts: b.ts, url: b.url } : null);
+      showToast(t.blSaved);
+    } catch {
+      showToast(t.backendError);
+    } finally {
+      setBlBusy(null);
+    }
+  }, [blDevice, blBusy, fetchShot, evalOnDevice, showToast, t.backendError, t.blSaved]);
+
+  const compareBaseline = useCallback(async () => {
+    if (!blDevice || blBusy) return;
+    setBlBusy('compare');
+    try {
+      const base = await baselineGet(blDevice);
+      if (!base) {
+        showToast(t.blNone);
+        return;
+      }
+      const blob = await fetchShot(blDevice);
+      if (!blob) {
+        showToast(t.backendError);
+        return;
+      }
+      setDiffResult({
+        urlA: trackUrl(URL.createObjectURL(base.blob)),
+        urlB: trackUrl(URL.createObjectURL(blob)),
+        via: 'baseline',
+        ...(await pixelDiff(base.blob, blob)),
+      });
+    } catch {
+      showToast(t.backendError);
+    } finally {
+      setBlBusy(null);
+    }
+  }, [blDevice, blBusy, fetchShot, showToast, t.backendError, t.blNone]);
+
+  // --- AI CSS fixer (audit panel -> /api/ai/fix proxy) -----------------------
+  const fixWithAi = useCallback(
+    async (deviceId: string, issue: AuditIssue) => {
+      setAiBusyFor(`${deviceId}|${issue.path}`);
+      setAiError(null);
+      setAiResult(null);
+      try {
+        const ctx = (await evalOnDevice(deviceId, FIX_CONTEXT_EXPRESSION(issue.path))) as {
+          vw: number;
+          vh: number;
+          href: string;
+          html: string;
+          styles: Record<string, string>;
+          parent: string;
+        } | null;
+        const r = await fetch('/api/ai/fix', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            url: ctx?.href || '',
+            vw: ctx?.vw || 0,
+            vh: ctx?.vh || 0,
+            kind: issue.kind,
+            sev: issue.sev,
+            detail: issue.detail,
+            selector: issue.path,
+            styles: ctx?.styles || {},
+            html: ctx?.html || issue.snippet,
+          }),
+        });
+        const j = (await r.json()) as { ok?: boolean; css?: string; explain?: string; model?: string; error?: string };
+        if (!j.ok) {
+          setAiError(j.error || t.aiFail);
+          return;
+        }
+        setAiResult({ deviceId, kind: issue.kind, css: j.css || '', explain: j.explain || '', model: j.model || '' });
+      } catch {
+        setAiError(t.aiFail);
+      } finally {
+        setAiBusyFor(null);
+      }
+    },
+    [evalOnDevice, t.aiFail],
+  );
+
+  const aiTest = useCallback(
+    async (deviceId: string, css: string) => {
+      await evalOnDevice(
+        deviceId,
+        `(() => { document.getElementById('higen-ai-test')?.remove(); const s = document.createElement('style'); s.id = 'higen-ai-test'; s.textContent = ${JSON.stringify(css)}; document.head.appendChild(s); })()`,
+      );
+    },
+    [evalOnDevice],
+  );
+
+  const aiClearTest = useCallback(
+    async (deviceId: string) => {
+      await evalOnDevice(deviceId, `document.getElementById('higen-ai-test')?.remove()`);
+    },
+    [evalOnDevice],
+  );
+
+  useEffect(() => {
+    if (auditOn && !auditBusy && devices.length > 0) void runAudit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditOn]);
+
   const probeMeasure = useCallback(
     async (device: DevicePreset, x: number, y: number) => {
       const now = Date.now();
@@ -1033,7 +1561,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
           height: String(device.height),
           dpr: String(device.dpr),
           family: device.family,
-          mobile: device.type === 'mobile' ? '1' : '0',
+          mobile: device.type === 'mobile' || device.type === 'tablet' ? '1' : '0',
           kb: String(device.keyboardHeight),
           browser: browserRef.current[device.id] || 'chromium',
         });
@@ -1147,9 +1675,10 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       });
       setActiveUrl(target);
       setStates(Object.fromEntries(devices.map((d) => [d.id, initialDeviceState])));
+      clearAuditFor(devices.map((d) => d.id));
       for (const device of devices) connect(device, target);
     },
-    [connect, devices, showToast, t, urlInput],
+    [clearAuditFor, connect, devices, showToast, t, urlInput],
   );
 
   useEffect(() => {
@@ -1500,6 +2029,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
       : 'mixed';
 
   const navAction = (action: 'back' | 'forward' | 'reload') => {    sendToAll({ kind: action });
+    clearAuditFor(devices.map((d) => d.id));
     setStates((prev) => {
       const next = { ...prev };
       for (const d of devices) next[d.id] = { ...(next[d.id] || initialDeviceState), loading: true };
@@ -1790,6 +2320,30 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             data-tip={t.liveEdit}
           >
             <IconEdit />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn toggle${auditOn ? ' on' : ''}`}
+            onClick={() => {
+              const next = !auditOn;
+              setAuditOn(next);
+              if (next) setDiffOn(false);
+            }}
+            data-tip={t.audit}
+          >
+            <IconAudit />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn toggle${diffOn ? ' on' : ''}`}
+            onClick={() => {
+              const next = !diffOn;
+              setDiffOn(next);
+              if (next) setAuditOn(false);
+            }}
+            data-tip={t.diffTool}
+          >
+            <IconDiff />
           </button>
 
           <div className="segmented" data-tip="Panel sync">
@@ -2089,6 +2643,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       onClick={() => {
                         cleanupDeviceClient(device.id);
                         if (activeUrl) connect(device, activeUrl);
+                        clearAuditFor([device.id]);
                       }}
                     >
                       {t.rerun}
@@ -2103,6 +2658,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       onClick={() => {
                         cleanupDeviceClient(device.id);
                         if (activeUrl) connect(device, activeUrl);
+                        clearAuditFor([device.id]);
                       }}
                     >
                       {t.rerun}
@@ -2310,6 +2866,227 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             </div>
           </aside>
         </>
+      )}
+      {auditOn && (
+        <aside className="tool-panel audit-panel">
+          <div className="tool-panel-head">
+            <span className="tool-panel-title">{t.audit}</span>
+            <div className="tool-panel-actions">
+              <button type="button" className="audit-run" onClick={() => void runAudit()} disabled={auditBusy}>
+                {auditBusy ? t.auditRunning : t.auditRun}
+              </button>
+              <button type="button" className="tool-panel-close" onClick={() => setAuditOn(false)} title="Close">
+                ×
+              </button>
+            </div>
+          </div>
+          <div className="tool-panel-body">
+            {devices.length === 0 && <p className="devtools-hint">{t.diffNoDevices}</p>}
+            {devices.map((d) => {
+              const entry = auditData[d.id];
+              const res = entry?.status === 'done' ? entry.result : undefined;
+              const busyEntry = entry?.status === 'waiting' || entry?.status === 'scanning';
+              return (
+                <div key={d.id} className="audit-device">
+                  <div className="audit-device-head">
+                    <span>{d.name}</span>
+                    <span className="audit-head-right">
+                      {res && (
+                        <span className={`audit-badge${res.counts.error > 0 ? ' err' : res.counts.warn > 0 ? ' warn' : ' ok'}`}>
+                          {res.counts.error} E · {res.counts.warn} W
+                        </span>
+                      )}
+                      {!busyEntry && (
+                        <button type="button" className="audit-retry" title={t.auditRetry} onClick={() => void scanDevice(d.id)}>
+                          ↻
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  {entry?.at && (
+                    <p className="audit-at">
+                      {t.auditScannedAt} {new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </p>
+                  )}
+                  {entry?.notReady && <p className="audit-notready">{t.auditNotReady}</p>}
+                  {entry?.status === 'waiting' && <p className="devtools-hint audit-waiting">{t.auditWaiting}</p>}
+                  {entry?.status === 'scanning' && <p className="devtools-hint audit-waiting">{t.auditScanning}</p>}
+                  {entry?.status === 'failed' && (
+                    <p className="audit-failed">
+                      {t.auditFailed} ·{' '}
+                      <button type="button" className="audit-retry-link" onClick={() => void scanDevice(d.id)}>
+                        {t.auditRetry}
+                      </button>
+                    </p>
+                  )}
+                  {!entry && <p className="devtools-hint">—</p>}
+                  {res && res.issues.length === 0 && <p className="audit-clean">{t.auditClean}</p>}
+                  {res?.issues.map((iss, i) => (
+                    <div key={`${iss.kind}:${i}`} className="audit-issue-row">
+                      <button
+                        type="button"
+                        className={`audit-issue ${iss.sev}`}
+                        onClick={() => void highlightIssue(d.id, iss)}
+                        title={t.auditShowOnDevice}
+                      >
+                        <span className="audit-kind">{iss.kind}</span>
+                        <span className="audit-detail">{iss.detail}</span>
+                        <span className="audit-target">{iss.snippet}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="audit-ai"
+                        title={t.aiFix}
+                        onClick={() => void fixWithAi(d.id, iss)}
+                        disabled={aiBusyFor !== null}
+                      >
+                        {aiBusyFor === `${d.id}|${iss.path}` ? <IconSparkle className="spin" /> : <IconSparkle />}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+            {aiError && <div className="ai-box err">{aiError}</div>}
+            {aiResult && (
+              <div className="ai-box">
+                <div className="ai-box-head">
+                  <span>
+                    {aiResult.kind} · {aiResult.model}
+                  </span>
+                  <button type="button" onClick={() => setAiResult(null)} title="Close">
+                    ×
+                  </button>
+                </div>
+                {aiResult.explain && <p className="ai-explain">{aiResult.explain}</p>}
+                <pre className="ai-css">{aiResult.css}</pre>
+                <div className="ai-actions">
+                  <button type="button" onClick={() => void navigator.clipboard.writeText(aiResult.css)}>
+                    {t.aiCopy}
+                  </button>
+                  <button type="button" onClick={() => void aiTest(aiResult.deviceId, aiResult.css)}>
+                    {t.aiTest}
+                  </button>
+                  <button type="button" onClick={() => void aiClearTest(aiResult.deviceId)}>
+                    {t.aiClear}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
+      {diffOn && (
+        <aside className="tool-panel diff-panel">
+          <div className="tool-panel-head">
+            <span className="tool-panel-title">{t.diffTool}</span>
+            <div className="tool-panel-actions">
+              <button type="button" className="tool-panel-close" onClick={() => setDiffOn(false)} title="Close">
+                ×
+              </button>
+            </div>
+          </div>
+          <div className="tool-panel-body">
+            {diffCandidates.length < 2 ? (
+              <p className="devtools-hint">{t.diffNoDevices}</p>
+            ) : (
+              <>
+                <div className="diff-pickers">
+                  <label>
+                    {t.diffBase}
+                    <select value={diffA} onChange={(e) => setDiffA(e.target.value)}>
+                      {diffCandidates.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({browserRef.current[d.id] || 'chromium'})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    {t.diffCompare}
+                    <select value={diffB} onChange={(e) => setDiffB(e.target.value)}>
+                      {diffCandidates.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({browserRef.current[d.id] || 'chromium'})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  className="diff-run"
+                  onClick={() => void runDiff()}
+                  disabled={diffBusy || !diffA || !diffB || diffA === diffB}
+                >
+                  {diffBusy ? t.diffRunning : t.diffRun}
+                </button>
+                {diffA && diffB && diffA === diffB && <p className="devtools-hint">{t.diffNeedSameSize}</p>}
+                <div className="bl-row">
+                  <label>
+                    {t.blDevice}
+                    <select value={blDevice} onChange={(e) => setBlDevice(e.target.value)}>
+                      <option value="">—</option>
+                      {devices.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="bl-actions">
+                    <button type="button" onClick={() => void saveBaseline()} disabled={!blDevice || blBusy !== null}>
+                      {blBusy === 'save' ? t.blSaving : t.blSave}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void compareBaseline()}
+                      disabled={!blDevice || blBusy !== null || !blInfo}
+                    >
+                      {blBusy === 'compare' ? t.diffRunning : t.blCompare}
+                    </button>
+                  </div>
+                </div>
+                {blDevice && (
+                  <p className="devtools-hint">
+                    {blInfo ? `${t.blSavedAt} ${new Date(blInfo.ts).toLocaleTimeString()}` : t.blNone}
+                  </p>
+                )}
+                {diffResult && (
+                  <>
+                    <div className="diff-stats">
+                      <strong className={diffResult.pct > 0 ? 'bad' : 'good'}>{diffResult.pct}%</strong>
+                      <span>
+                        {t.diffPixels}: {diffResult.count.toLocaleString()} ({diffResult.w}×{diffResult.h})
+                      </span>
+                    </div>
+                    <div className="diff-canvas-wrap">
+                      <canvas ref={diffCanvasRef} title="Base in grayscale, differences in red" />
+                    </div>
+                    <div className="diff-thumbs">
+                      <figure>
+                        <img src={diffResult.urlA} alt="" />
+                        <figcaption>
+                          {diffResult.via === 'baseline'
+                            ? t.blBase
+                            : `${devices.find((d) => d.id === diffA)?.name} (${browserRef.current[diffA] || 'chromium'})`}
+                        </figcaption>
+                      </figure>
+                      <figure>
+                        <img src={diffResult.urlB} alt="" />
+                        <figcaption>
+                          {diffResult.via === 'baseline'
+                            ? t.blNow
+                            : `${devices.find((d) => d.id === diffB)?.name} (${browserRef.current[diffB] || 'chromium'})`}
+                        </figcaption>
+                      </figure>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </aside>
       )}
       </div>
 

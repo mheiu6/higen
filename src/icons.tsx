@@ -218,6 +218,28 @@ export const IconMedia = (p: IconProps) => (
   </Svg>
 );
 
+export const IconAudit = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M9 3h6v3H9z" />
+    <path d="M15 4h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
+    <path d="m9 13 2 2 4-4" />
+  </Svg>
+);
+
+export const IconDiff = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="3" width="12" height="12" rx="1.5" />
+    <rect x="9" y="9" width="12" height="12" rx="1.5" />
+  </Svg>
+);
+
+export const IconSparkle = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
+    <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+  </Svg>
+);
+
 export const IconEdit = (p: IconProps) => (
   <Svg {...p}>
     <path d="M12 20h9" />

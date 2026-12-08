@@ -11,6 +11,7 @@
     "setup": "playwright install chromium && playwright install firefox webkit",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "node --test tests/",
     "mcp": "node server/mcp.mjs",
     "preview": "vite preview"
   },

@@ -527,6 +527,39 @@ interface WDict {
   browser: string;
   browserFirefoxHint: string;
   backendError: string;
+  audit: string;
+  auditRun: string;
+  auditRunning: string;
+  auditScanning: string;
+  auditWaiting: string;
+  auditFailed: string;
+  auditRetry: string;
+  auditScannedAt: string;
+  auditNotReady: string;
+  auditClean: string;
+  auditShowOnDevice: string;
+  diffTool: string;
+  diffRun: string;
+  diffRunning: string;
+  diffNeedSameSize: string;
+  diffPixels: string;
+  diffBase: string;
+  diffCompare: string;
+  diffNoDevices: string;
+  aiFix: string;
+  aiFail: string;
+  aiCopy: string;
+  aiTest: string;
+  aiClear: string;
+  blDevice: string;
+  blSave: string;
+  blSaving: string;
+  blCompare: string;
+  blSaved: string;
+  blSavedAt: string;
+  blNone: string;
+  blBase: string;
+  blNow: string;
 }
 
 const wen: WDict = {
@@ -578,6 +611,39 @@ const wen: WDict = {
   browser: 'Browser',
   browserFirefoxHint: 'Firefox has no mobile emulation: touch/isMobile are off.',
   backendError: 'Error occurred, make sure backend is running',
+  audit: 'Layout audit',
+  auditRun: 'Scan all devices',
+  auditRunning: 'Scanning devices…',
+  auditScanning: 'Scanning…',
+  auditWaiting: 'Waiting for page to load…',
+  auditFailed: 'Scan failed',
+  auditRetry: 'Rescan',
+  auditScannedAt: 'Scanned',
+  auditNotReady: 'Page not fully loaded — results may be inaccurate',
+  auditClean: 'No layout issues found',
+  auditShowOnDevice: 'Show on panel',
+  diffTool: 'Engine diff',
+  diffRun: 'Compare',
+  diffRunning: 'Comparing…',
+  diffNeedSameSize: 'Pick two devices with the same viewport size',
+  diffPixels: 'different pixels',
+  diffBase: 'Base',
+  diffCompare: 'Compare',
+  diffNoDevices: 'Open at least two devices with the same viewport size',
+  aiFix: 'Fix with AI',
+  aiFail: 'AI request failed',
+  aiCopy: 'Copy CSS',
+  aiTest: 'Test on device',
+  aiClear: 'Remove test CSS',
+  blDevice: 'Device',
+  blSave: 'Save baseline',
+  blSaving: 'Saving…',
+  blCompare: 'Compare baseline',
+  blSaved: 'Baseline saved',
+  blSavedAt: 'Baseline:',
+  blNone: 'No baseline saved for this device yet',
+  blBase: 'Baseline',
+  blNow: 'Current',
 };
 
 const wvi: WDict = {
@@ -629,6 +695,39 @@ const wvi: WDict = {
   browser: 'Trình duyệt',
   browserFirefoxHint: 'Firefox không có giả lập di động: tắt cảm ứng/isMobile.',
   backendError: 'Đã xảy ra lỗi, hãy chắc chắn backend đang chạy',
+  audit: 'Kiểm tra layout',
+  auditRun: 'Quét tất cả thiết bị',
+  auditRunning: 'Đang quét thiết bị…',
+  auditScanning: 'Đang quét…',
+  auditWaiting: 'Đang chờ trang tải xong…',
+  auditFailed: 'Quét lỗi',
+  auditRetry: 'Quét lại',
+  auditScannedAt: 'Đã quét',
+  auditNotReady: 'Trang chưa tải xong — kết quả có thể không chính xác',
+  auditClean: 'Không tìm thấy lỗi layout',
+  auditShowOnDevice: 'Hiện trên panel',
+  diffTool: 'So sánh engine',
+  diffRun: 'So sánh',
+  diffRunning: 'Đang so sánh…',
+  diffNeedSameSize: 'Chọn hai thiết bị cùng kích thước viewport',
+  diffPixels: 'pixel khác nhau',
+  diffBase: 'Gốc',
+  diffCompare: 'So sánh',
+  diffNoDevices: 'Mở ít nhất hai thiết bị cùng kích thước viewport',
+  aiFix: 'Sửa bằng AI',
+  aiFail: 'Lỗi gọi AI',
+  aiCopy: 'Copy CSS',
+  aiTest: 'Thử trên thiết bị',
+  aiClear: 'Gỡ CSS thử',
+  blDevice: 'Thiết bị',
+  blSave: 'Lưu baseline',
+  blSaving: 'Đang lưu…',
+  blCompare: 'So với baseline',
+  blSaved: 'Đã lưu baseline',
+  blSavedAt: 'Baseline:',
+  blNone: 'Chưa có baseline cho thiết bị này',
+  blBase: 'Baseline',
+  blNow: 'Hiện tại',
 };
 
 const wde: WDict = {
@@ -680,6 +779,39 @@ const wde: WDict = {
   browser: 'Browser',
   browserFirefoxHint: 'Firefox hat keine Mobile-Emulation: Touch/isMobile sind aus.',
   backendError: 'Fehler aufgetreten, bitte sicherstellen, dass das Backend läuft',
+  audit: 'Layout-Audit',
+  auditRun: 'Alle Geräte scannen',
+  auditRunning: 'Geräte werden gescannt…',
+  auditScanning: 'Scanne…',
+  auditWaiting: 'Warte auf Laden der Seite…',
+  auditFailed: 'Scan fehlgeschlagen',
+  auditRetry: 'Neu scannen',
+  auditScannedAt: 'Gescannt',
+  auditNotReady: 'Seite nicht vollständig geladen — Ergebnisse können ungenau sein',
+  auditClean: 'Keine Layout-Probleme gefunden',
+  auditShowOnDevice: 'Auf dem Panel zeigen',
+  diffTool: 'Engine-Diff',
+  diffRun: 'Vergleichen',
+  diffRunning: 'Vergleich läuft…',
+  diffNeedSameSize: 'Zwei Geräte mit gleichem Viewport wählen',
+  diffPixels: 'unterschiedliche Pixel',
+  diffBase: 'Basis',
+  diffCompare: 'Vergleich',
+  diffNoDevices: 'Mindestens zwei Geräte mit gleichem Viewport öffnen',
+  aiFix: 'Mit KI beheben',
+  aiFail: 'KI-Anfrage fehlgeschlagen',
+  aiCopy: 'CSS kopieren',
+  aiTest: 'Auf Gerät testen',
+  aiClear: 'Test-CSS entfernen',
+  blDevice: 'Gerät',
+  blSave: 'Baseline speichern',
+  blSaving: 'Speichern…',
+  blCompare: 'Mit Baseline vergleichen',
+  blSaved: 'Baseline gespeichert',
+  blSavedAt: 'Baseline:',
+  blNone: 'Noch keine Baseline für dieses Gerät',
+  blBase: 'Baseline',
+  blNow: 'Aktuell',
 };
 
 const wzh: WDict = {
@@ -731,6 +863,39 @@ const wzh: WDict = {
   browser: '浏览器',
   browserFirefoxHint: 'Firefox 不支持移动端模拟：触摸/isMobile 已关闭。',
   backendError: '发生错误，请确认后端正在运行',
+  audit: '布局检查',
+  auditRun: '扫描所有设备',
+  auditRunning: '正在扫描设备…',
+  auditScanning: '扫描中…',
+  auditWaiting: '等待页面加载完成…',
+  auditFailed: '扫描失败',
+  auditRetry: '重新扫描',
+  auditScannedAt: '已扫描',
+  auditNotReady: '页面未完全加载 — 结果可能不准确',
+  auditClean: '未发现布局问题',
+  auditShowOnDevice: '在面板上显示',
+  diffTool: '引擎对比',
+  diffRun: '对比',
+  diffRunning: '对比中…',
+  diffNeedSameSize: '选择两个相同视口尺寸的设备',
+  diffPixels: '个差异像素',
+  diffBase: '基准',
+  diffCompare: '对比',
+  diffNoDevices: '请先打开至少两个相同视口尺寸的设备',
+  aiFix: 'AI 修复',
+  aiFail: 'AI 请求失败',
+  aiCopy: '复制 CSS',
+  aiTest: '在设备上测试',
+  aiClear: '移除测试 CSS',
+  blDevice: '设备',
+  blSave: '保存基线',
+  blSaving: '保存中…',
+  blCompare: '与基线比较',
+  blSaved: '基线已保存',
+  blSavedAt: '基线：',
+  blNone: '此设备尚无基线',
+  blBase: '基线',
+  blNow: '当前',
 };
 
 export const WSDICTS: Record<Lang, WDict> = { en: wen, vi: wvi, de: wde, zh: wzh };
