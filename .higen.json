@@ -46,6 +46,6 @@
     }
   ],
   "sync": "off",
-  "layout": "wrap",
+  "layout": "row",
   "theme": "dark"
 }

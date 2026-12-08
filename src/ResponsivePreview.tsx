@@ -1065,15 +1065,23 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
 
   // Same-size candidates for the diff pickers (effective, rotation-aware).
   const diffCandidates = useMemo(() => {
-    const byId = new Map(devices.map((d) => [d.id, effDevice(d)]));
-    const sizeOf = (id: string) => {
-      const d = byId.get(id);
-      return d ? `${d.width}x${d.height}` : '';
-    };
-    const pool = devices.filter((d) => devices.filter((o) => sizeOf(o.id) === sizeOf(d.id)).length >= 2);
-    return pool;
+    // Any two live devices may be diffed now. A viewport-size mismatch gets an
+    // inline warning instead of being filtered out: pixelDiff resamples B to
+    // A's size, so cross-size comparisons (390x844 vs 430x932) still run and
+    // can reveal where a layout breaks — they are just noisier.
+    return devices;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devices, states]);
+
+  const diffSizeMismatch = useMemo(() => {
+    const a = devices.find((d) => d.id === diffA);
+    const b = devices.find((d) => d.id === diffB);
+    if (!a || !b) return false;
+    const ea = effDevice(a);
+    const eb = effDevice(b);
+    return ea.width !== eb.width || ea.height !== eb.height;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devices, states, diffA, diffB]);
 
   useEffect(() => {
     if (!diffOn) return;
@@ -2061,6 +2069,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             type="text"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
+            aria-label={t.urlAria}
             placeholder="http://localhost:3000"
             onKeyDown={(e) => e.key === 'Enter' && loadAll()}
             list="url-suggestions"
@@ -2788,6 +2797,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       <input
                         type="text"
                         placeholder="property"
+                        aria-label={t.dtPropAria}
                         className="dt-prop"
                         value={dtNewProp}
                         spellCheck={false}
@@ -2797,6 +2807,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       <input
                         type="text"
                         placeholder="value"
+                        aria-label={t.dtValueAria}
                         className="dt-value"
                         value={dtNewValue}
                         spellCheck={false}
@@ -3022,6 +3033,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                   {diffBusy ? t.diffRunning : t.diffRun}
                 </button>
                 {diffA && diffB && diffA === diffB && <p className="devtools-hint">{t.diffNeedSameSize}</p>}
+                {diffA && diffB && diffA !== diffB && diffSizeMismatch && (
+                  <p className="devtools-hint diff-size-warn">{t.diffSizeWarn}</p>
+                )}
                 <div className="bl-row">
                   <label>
                     {t.blDevice}

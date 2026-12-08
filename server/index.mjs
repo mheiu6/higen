@@ -9,6 +9,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { WebSocketServer } from 'ws';
 import { chromium, firefox, webkit } from 'playwright';
 import { normalizeUrl as baseNormalizeUrl } from '../src/lib/normalizeUrl.ts';
+import { isIgnorableDragError } from '../src/lib/inputErrors.ts';
 
 const PORT = Number(process.env.HIGEN_PORT || 8787);
 const MAX_DEVICES = 6;
@@ -1400,7 +1401,18 @@ class Device {
     } catch (err) {
       // Input failures (e.g. a transient evaluate error during a scroll burst)
       // must never flip the panel into its red error state — surface as toast.
-      this.broadcast({ type: 'warning', message: String(err.message || err).slice(0, 200) });
+      // Exception: the Playwright WebKit drag-driver bug (dispatchDragEvent /
+      // dataTransfer) fires on every streamed mouse frame during a drag, so
+      // toasting it would spam the panel — swallow it, drags are best-effort
+      // on non-CDP engines.
+      if (isIgnorableDragError(err)) {
+        if (!this.dragBugLogged) {
+          this.dragBugLogged = true;
+          console.warn(`[${this.deviceId}] webkit drag driver bug swallowed:`, String(err.message || err).slice(0, 160));
+        }
+      } else {
+        this.broadcast({ type: 'warning', message: String(err.message || err).slice(0, 200) });
+      }
     } finally {
       this.inputBusy = false;
       if (this.dbg && wheelT0) {

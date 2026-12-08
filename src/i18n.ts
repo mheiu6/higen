@@ -50,7 +50,7 @@ const en: Dict = {
   navHow: 'How it works',
   navWho: "Who it's for",
   navWorkspace: 'Open Workspace',
-  heroEyebrow: 'Local · Real browser contexts · No install',
+  heroEyebrow: 'Real browsers, running locally. Nothing to install.',
   heroTitle: 'Preview any site. Any screen.',
   heroSub:
     'Higen renders your site in real iPhone, iPad, Android and desktop panels at the same time — streamed from a real Chromium — so you can catch responsive bugs before your users do.',
@@ -114,7 +114,7 @@ const en: Dict = {
   ctaButton: 'Open Workspace',
   devicesEyebrow: 'Device presets',
   devicesTitle: 'Ready for every viewport',
-  devicesSub: 'Twelve calibrated presets out of the box, plus custom dimensions.',
+  devicesSub: '22 calibrated presets out of the box, plus custom dimensions.',
   deviceFilterAll: 'All',
   deviceFilterMobile: 'Mobile',
   deviceFilterTablet: 'Tablet',
@@ -148,7 +148,7 @@ const vi: Dict = {
   navHow: 'Cách hoạt động',
   navWho: 'Dành cho ai',
   navWorkspace: 'Mở Workspace',
-  heroEyebrow: 'Chạy local · Browser thật · Không cần cài đặt',
+  heroEyebrow: 'Browser thật, chạy local. Không cần cài đặt.',
   heroTitle: 'Xem trước mọi trang web. Mọi màn hình.',
   heroSub:
     'Higen hiển thị trang của bạn đồng thời trên các khung iPhone, iPad, Android và desktop thật — stream từ Chromium thật — để bạn bắt lỗi responsive trước khi người dùng gặp phải.',
@@ -212,7 +212,7 @@ const vi: Dict = {
   ctaButton: 'Mở Workspace',
   devicesEyebrow: 'Thiết bị dựng sẵn',
   devicesTitle: 'Sẵn sàng cho mọi khung hình',
-  devicesSub: 'Mười hai cấu hình chuẩn có sẵn, kèm tuỳ chọn kích thước riêng.',
+  devicesSub: '22 cấu hình chuẩn có sẵn, kèm tuỳ chọn kích thước riêng.',
   deviceFilterAll: 'Tất cả',
   deviceFilterMobile: 'Di động',
   deviceFilterTablet: 'Tablet',
@@ -246,7 +246,7 @@ const de: Dict = {
   navHow: 'So funktioniert es',
   navWho: 'Für wen',
   navWorkspace: 'Workspace öffnen',
-  heroEyebrow: 'Lokal · Echte Browser-Kontexte · Keine Installation',
+  heroEyebrow: 'Echte Browser, lokal. Keine Installation nötig.',
   heroTitle: 'Jede Website. Jeder Bildschirm.',
   heroSub:
     'Higen zeigt Ihre Website gleichzeitig auf echten iPhone-, iPad-, Android- und Desktop-Panels — gestreamt aus einem echten Chromium — damit Sie Responsive-Bugs finden, bevor Ihre Nutzer sie tun.',
@@ -310,7 +310,7 @@ const de: Dict = {
   ctaButton: 'Workspace öffnen',
   devicesEyebrow: 'Geräte-Presets',
   devicesTitle: 'Bereit für jeden Viewport',
-  devicesSub: 'Zwölf kalibrierte Voreinstellungen ab Werk sowie eigene Maße.',
+  devicesSub: '22 kalibrierte Voreinstellungen ab Werk sowie eigene Maße.',
   deviceFilterAll: 'Alle',
   deviceFilterMobile: 'Mobil',
   deviceFilterTablet: 'Tablet',
@@ -344,7 +344,7 @@ const zh: Dict = {
   navHow: '使用方法',
   navWho: '适合谁',
   navWorkspace: '打开工作区',
-  heroEyebrow: '本地运行 · 真实浏览器上下文 · 无需安装',
+  heroEyebrow: '真实浏览器，本地运行。无需安装。',
   heroTitle: '预览任何网站。任何屏幕。',
   heroSub:
     'Higen 同时在真实的 iPhone、iPad、Android 和桌面面板中渲染您的网站 — 由真实 Chromium 串流 — 让您在用户之前发现响应式问题。',
@@ -408,7 +408,7 @@ const zh: Dict = {
   ctaButton: '打开工作区',
   devicesEyebrow: '内置设备',
   devicesTitle: '适配每一种视口',
-  devicesSub: '开箱即用十二款校准预设，也支持自定义尺寸。',
+  devicesSub: '开箱即用 22 款校准预设，也支持自定义尺寸。',
   deviceFilterAll: '全部',
   deviceFilterMobile: '手机',
   deviceFilterTablet: '平板',
@@ -521,9 +521,12 @@ interface WDict {
   dtComputed: string;
   dtPickHint: string;
   dtNewRule: string;
+  dtPropAria: string;
+  dtValueAria: string;
   dtCopyCss: string;
   dtCopied: string;
   dtLost: string;
+  urlAria: string;
   browser: string;
   browserFirefoxHint: string;
   backendError: string;
@@ -542,6 +545,7 @@ interface WDict {
   diffRun: string;
   diffRunning: string;
   diffNeedSameSize: string;
+  diffSizeWarn: string;
   diffPixels: string;
   diffBase: string;
   diffCompare: string;
@@ -603,9 +607,12 @@ const wen: WDict = {
   dtComputed: 'Computed',
   dtPickHint: 'Click an element on any device to inspect it.',
   dtNewRule: 'New',
+  dtPropAria: 'CSS property',
+  dtValueAria: 'CSS value',
   dtCopyCss: 'Copy CSS',
   dtCopied: 'CSS copied to clipboard',
   dtLost: 'element lost (page changed?)',
+  urlAria: 'URL to open',
   kbdMixed: 'Mixed',
   deleteCustom: 'Delete custom device',
   browser: 'Browser',
@@ -625,7 +632,8 @@ const wen: WDict = {
   diffTool: 'Engine diff',
   diffRun: 'Compare',
   diffRunning: 'Comparing…',
-  diffNeedSameSize: 'Pick two devices with the same viewport size',
+  diffNeedSameSize: 'Pick two different devices to compare',
+  diffSizeWarn: 'Different viewport sizes — B is rescaled to A, so the diff is indicative only.',
   diffPixels: 'different pixels',
   diffBase: 'Base',
   diffCompare: 'Compare',
@@ -687,9 +695,12 @@ const wvi: WDict = {
   dtComputed: 'Giá trị tính',
   dtPickHint: 'Bấm vào một phần tử trên bất kỳ thiết bị nào để xem.',
   dtNewRule: 'Thêm',
+  dtPropAria: 'Thuộc tính CSS',
+  dtValueAria: 'Giá trị CSS',
   dtCopyCss: 'Copy CSS',
   dtCopied: 'Đã copy CSS vào clipboard',
   dtLost: 'mất phần tử (trang đã đổi?)',
+  urlAria: 'URL cần mở',
   kbdMixed: 'Không đồng nhất',
   deleteCustom: 'Xoá thiết bị tuỳ chỉnh',
   browser: 'Trình duyệt',
@@ -709,7 +720,8 @@ const wvi: WDict = {
   diffTool: 'So sánh engine',
   diffRun: 'So sánh',
   diffRunning: 'Đang so sánh…',
-  diffNeedSameSize: 'Chọn hai thiết bị cùng kích thước viewport',
+  diffNeedSameSize: 'Chọn hai thiết bị khác nhau để so sánh',
+  diffSizeWarn: 'Kích thước viewport khác nhau — B được resize về cỡ A, diff chỉ mang tính tham khảo.',
   diffPixels: 'pixel khác nhau',
   diffBase: 'Gốc',
   diffCompare: 'So sánh',
@@ -771,9 +783,12 @@ const wde: WDict = {
   dtComputed: 'Berechnet',
   dtPickHint: 'Klicke auf ein Element eines Geräts, um es zu inspizieren.',
   dtNewRule: 'Neu',
+  dtPropAria: 'CSS-Eigenschaft',
+  dtValueAria: 'CSS-Wert',
   dtCopyCss: 'CSS kopieren',
   dtCopied: 'CSS in die Zwischenablage kopiert',
   dtLost: 'Element verloren (Seite geändert?)',
+  urlAria: 'URL zum Öffnen',
   kbdMixed: 'Gemischt',
   deleteCustom: 'Eigenes Gerät löschen',
   browser: 'Browser',
@@ -793,7 +808,8 @@ const wde: WDict = {
   diffTool: 'Engine-Diff',
   diffRun: 'Vergleichen',
   diffRunning: 'Vergleich läuft…',
-  diffNeedSameSize: 'Zwei Geräte mit gleichem Viewport wählen',
+  diffNeedSameSize: 'Zwei unterschiedliche Geräte zum Vergleichen wählen',
+  diffSizeWarn: 'Unterschiedliche Viewport-Größen — B wird auf A skaliert, der Diff ist nur richtungsweisend.',
   diffPixels: 'unterschiedliche Pixel',
   diffBase: 'Basis',
   diffCompare: 'Vergleich',
@@ -855,14 +871,17 @@ const wzh: WDict = {
   dtComputed: '计算值',
   dtPickHint: '点击任意设备上的元素以查看。',
   dtNewRule: '新建',
+  dtPropAria: 'CSS 属性',
+  dtValueAria: 'CSS 值',
   dtCopyCss: '复制 CSS',
   dtCopied: 'CSS 已复制到剪贴板',
   dtLost: '元素丢失（页面已变化？）',
+  urlAria: '要打开的 URL',
   kbdMixed: '不一致',
   deleteCustom: '删除自定义设备',
   browser: '浏览器',
   browserFirefoxHint: 'Firefox 不支持移动端模拟：触摸/isMobile 已关闭。',
-  backendError: '发生错误，请确认后端正在运行',
+  backendError: '无法连接后端：请确认后端已启动，然后重试。',
   audit: '布局检查',
   auditRun: '扫描所有设备',
   auditRunning: '正在扫描设备…',
@@ -877,7 +896,8 @@ const wzh: WDict = {
   diffTool: '引擎对比',
   diffRun: '对比',
   diffRunning: '对比中…',
-  diffNeedSameSize: '选择两个相同视口尺寸的设备',
+  diffNeedSameSize: '选择两个不同的设备进行比较',
+  diffSizeWarn: '视口尺寸不同 — B 会缩放到 A 的尺寸，结果仅供参考。',
   diffPixels: '个差异像素',
   diffBase: '基准',
   diffCompare: '对比',

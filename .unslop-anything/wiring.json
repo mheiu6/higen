@@ -1,0 +1,1010 @@
+{
+  "version": 1,
+  "targets": [
+    "src"
+  ],
+  "items": [
+    {
+      "kind": "file",
+      "value": "src/App.tsx",
+      "file": "src/App.tsx",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "#hero",
+      "line": 131,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#features",
+      "line": 137,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#how",
+      "line": 138,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#who",
+      "line": 139,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#features",
+      "line": 211,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#hero",
+      "line": 551,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#features",
+      "line": 559,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#how",
+      "line": 560,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "link",
+      "value": "#who",
+      "line": 561,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onBack setView",
+      "line": 116,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setLangOpen",
+      "line": 149,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setLang",
+      "line": 165,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setView",
+      "line": 177,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setTheme",
+      "line": 185,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setView",
+      "line": 207,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setDeviceFilter",
+      "line": 458,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setOpenFaq",
+      "line": 519,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setView",
+      "line": 539,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setView",
+      "line": 562,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "site-header",
+      "line": 129,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "hero",
+      "line": 194,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "hero-gl-canvas",
+      "line": 195,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "hero-stage",
+      "line": 223,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "flask-tilt-wrap",
+      "line": 224,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "features",
+      "line": 367,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "how",
+      "line": 391,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "who",
+      "line": 412,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "devices",
+      "line": 435,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "faq",
+      "line": 503,
+      "file": "src/App.tsx"
+    },
+    {
+      "kind": "file",
+      "value": "src/baselineStore.ts",
+      "file": "src/baselineStore.ts",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/devices.ts",
+      "file": "src/devices.ts",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/frameWorker.ts",
+      "file": "src/frameWorker.ts",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/i18n.ts",
+      "file": "src/i18n.ts",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/icons.tsx",
+      "file": "src/icons.tsx",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/lib/normalizeUrl.ts",
+      "file": "src/lib/normalizeUrl.ts",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/main.tsx",
+      "file": "src/main.tsx",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/ResponsivePreview.tsx",
+      "file": "src/ResponsivePreview.tsx",
+      "line": 1
+    },
+    {
+      "kind": "link",
+      "value": "{limit}",
+      "line": 1720,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick onBack",
+      "line": 2044,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick navAction",
+      "line": 2049,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick navAction",
+      "line": 2052,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick navAction",
+      "line": 2055,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setUrlInput",
+      "line": 2063,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKeyDown e.key",
+      "line": 2066,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick loadAll",
+      "line": 2077,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setDevicesOpen",
+      "line": 2085,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick toggleDevice",
+      "line": 2104,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick toggleDevice",
+      "line": 2124,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick e.stopPropagation",
+      "line": 2133,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setCustomDraft",
+      "line": 2154,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setCustomDraft",
+      "line": 2164,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setCustomDraft",
+      "line": 2174,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setCustomDraft",
+      "line": 2185,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setCustomDraft",
+      "line": 2192,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick addCustomDevice",
+      "line": 2202,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setShowCustomForm",
+      "line": 2205,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setShowCustomForm",
+      "line": 2211,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setKbdMenuOpen",
+      "line": 2226,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setAllKbLang",
+      "line": 2243,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setLangOpen",
+      "line": 2261,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setLang",
+      "line": 2276,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick saveWorkspace",
+      "line": 2291,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setMeasureOn",
+      "line": 2300,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick const",
+      "line": 2308,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setEditMode",
+      "line": 2320,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick const",
+      "line": 2328,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick const",
+      "line": 2340,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setSyncMode",
+      "line": 2356,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setZoom",
+      "line": 2366,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setZoom",
+      "line": 2374,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setZoom",
+      "line": 2381,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick fitZoom",
+      "line": 2386,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setLayout",
+      "line": 2396,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setTheme",
+      "line": 2405,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setDevicesOpen",
+      "line": 2413,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setToolbarHidden",
+      "line": 2424,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick navAction",
+      "line": 2427,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick toggleRotate",
+      "line": 2467,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setMenuFor",
+      "line": 2476,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setMenuFor",
+      "line": 2491,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick applyColorScheme",
+      "line": 2512,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick applyNetwork",
+      "line": 2533,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setKeyboardOpen",
+      "line": 2547,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick removeDevice",
+      "line": 2553,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onMouseMove handlePointer",
+      "line": 2577,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onMouseDown handlePointer",
+      "line": 2578,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onMouseUp handlePointer",
+      "line": 2579,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onMouseLeave setMeasureBoxes",
+      "line": 2580,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onWheel handleWheel",
+      "line": 2581,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKeyDown handleKey",
+      "line": 2582,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onContextMenu e.preventDefault",
+      "line": 2583,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onCycleLang setDeviceKbLang",
+      "line": 2607,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onType sendEvent",
+      "line": 2615,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKey sendEvent",
+      "line": 2619,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onDismiss setKeyboardOpen",
+      "line": 2623,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick cleanupDeviceClient",
+      "line": 2644,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick cleanupDeviceClient",
+      "line": 2659,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onPointerDown dtDrag.current",
+      "line": 2701,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onPointerMove if",
+      "line": 2705,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onPointerUp const",
+      "line": 2711,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setEditMode",
+      "line": 2721,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick selectNode",
+      "line": 2731,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick selectNode",
+      "line": 2739,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange const",
+      "line": 2752,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setDtDecls",
+      "line": 2763,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onBlur applyDecls",
+      "line": 2764,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKeyDown e.key",
+      "line": 2765,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setDtDecls",
+      "line": 2773,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onBlur applyDecls",
+      "line": 2774,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKeyDown e.key",
+      "line": 2775,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick applyDecls",
+      "line": 2782,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setDtNewProp",
+      "line": 2796,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setDtNewValue",
+      "line": 2806,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKeyDown if",
+      "line": 2807,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick if",
+      "line": 2819,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setEditTextDraft",
+      "line": 2836,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onBlur applyText",
+      "line": 2837,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onKeyDown e.key",
+      "line": 2838,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick resetEdits",
+      "line": 2843,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick applyStyleToAll",
+      "line": 2848,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick copyCss",
+      "line": 2853,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick runAudit",
+      "line": 2878,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setAuditOn",
+      "line": 2881,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick scanDevice",
+      "line": 2903,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick scanDevice",
+      "line": 2920,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick highlightIssue",
+      "line": 2932,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick fixWithAi",
+      "line": 2943,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setAiResult",
+      "line": 2960,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick navigator.clipboard.writeText",
+      "line": 2967,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick aiTest",
+      "line": 2970,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick aiClearTest",
+      "line": 2973,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setDiffOn",
+      "line": 2987,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setDiffA",
+      "line": 3000,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setDiffB",
+      "line": 3010,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick runDiff",
+      "line": 3022,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onChange setBlDevice",
+      "line": 3031,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick saveBaseline",
+      "line": 3041,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick compareBaseline",
+      "line": 3046,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "id",
+      "value": "url-suggestions",
+      "line": 2069,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "route",
+      "value": "html",
+      "line": 110,
+      "file": "src/ResponsivePreview.tsx"
+    },
+    {
+      "kind": "file",
+      "value": "src/style.css",
+      "file": "src/style.css",
+      "line": 1
+    },
+    {
+      "kind": "file",
+      "value": "src/VirtualKeyboard.tsx",
+      "file": "src/VirtualKeyboard.tsx",
+      "line": 1
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressLetter",
+      "line": 328,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onMouseDown preventFocusLoss",
+      "line": 337,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick commitCandidate",
+      "line": 349,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setPyBuf",
+      "line": 353,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressLetter",
+      "line": 378,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick onKey",
+      "line": 388,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressBackspace",
+      "line": 394,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressEnter",
+      "line": 407,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setShifted",
+      "line": 420,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setSymbols",
+      "line": 426,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressLetter",
+      "line": 435,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressLetter",
+      "line": 438,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setShifted",
+      "line": 444,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressBackspace",
+      "line": 452,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressAccent",
+      "line": 462,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressLetter",
+      "line": 467,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick setSymbols",
+      "line": 479,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick onCycleLang",
+      "line": 484,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressSpace",
+      "line": 489,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressSpace",
+      "line": 494,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressLetter",
+      "line": 500,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick onDismiss",
+      "line": 506,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "handler",
+      "value": "onClick pressEnter",
+      "line": 513,
+      "file": "src/VirtualKeyboard.tsx"
+    },
+    {
+      "kind": "file",
+      "value": "src/webgl/heroCanvas.ts",
+      "file": "src/webgl/heroCanvas.ts",
+      "line": 1
+    }
+  ]
+}

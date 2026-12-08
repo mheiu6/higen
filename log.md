@@ -552,3 +552,94 @@ Nghi ngờ "fps thấp" từ các lần test trước là artifact của trang t
 - Backend :8787 đã restart lên code mới. **Lưu ý:** frontend cần `npm run dev` mới thấy fix mobile/tablet.
 
 **Còn mở:** fps chromium ~27 trên trang rAF là do đường CDP screencast của chính chromium (trần ~30fps khi không focus); firefox/webkit đạt ~85fps là do pipeline stagger. Nếu cần chromium đều 60fps phải chuyển hẳn sang `page.screencast()` native — để lại đây làm việc tương lai.
+
+## Đợt: Sửa findings từ unslop-anything (27 → 0, chỉ còn ignore có chủ đích)
+
+**Nguồn:** `npx unslop-anything detect src server` — 27 findings (6 noticeable, 21 minor). Tool không có mức Critical; noticeable là cao nhất.
+
+**Noticeable (6, sửa hết):**
+- 3× placeholder-label: input URL + 2 input property/value của DevTools panel dùng placeholder làm nhãn duy nhất → thêm `aria-label` qua 3 key i18n mới (`urlAria`, `dtPropAria`, `dtValueAria` × 4 ngôn ngữ).
+- 1× oops-error: `backendError` tiếng Trung "发生错误…" vô nghĩa → "无法连接后端：请确认后端已启动，然后重试。" (nêu nguyên nhân + bước tiếp theo).
+- 2× focus-removed: `.url-input` và form thiết bị tùy chỉnh có `outline: none` → thay `:focus`/mặc định bằng `:focus-visible` với outline 2px màu accent + offset (url-input bỏ luôn box-shadow ring cũ, đổi sang outline rõ ràng hơn).
+
+**Minor (21):**
+- invented-stat: bỏ "100%" giả trong menubar mock macOS (giữ Wi-Fi + giờ).
+- template-punctuation ×4: `heroEyebrow` 4 ngôn ngữ bỏ chấm giữa ("Local · Real browser contexts · No install" → "Real browsers, running locally. Nothing to install.").
+- glass-everywhere: blur chỉ giữ lại trên thanh header (bar); menu dropdown và scrim loading đổi thành nền đặc/gần đặc.
+- glow-shadow: shadow màu accent của `.btn-primary` → shadow trung tính rgba đen.
+- hover-scale ×4: bỏ `translateY` trên hover của btn-primary/btn-ghost/feature-card/btn-cta (hover thể hiện bằng màu/nền/border/shadow), dọn `transform` khỏi transition.
+- status-dot: bỏ dot trang trí `.eyebrow-dot`, `.macos-status-dot`, `::before` của hero-badges (kèm CSS thừa). Giữ lại 2 dot có ý nghĩa minh họa: webcam mock MacBook và traffic-light cửa sổ macOS.
+- tracked-caps-label ×3: `.device-group-label`, biến thể popover, `.section-eyebrow` bỏ uppercase + letter-spacing (chữ thường, cỡ 11-13px). `.hero-eyebrow` đổi sang font thường cho nhất quán.
+- reduced-motion: thêm `@media (prefers-reduced-motion: reduce)` tắt pulse của `.audit-waiting`.
+- decorative-pulse: giữ `.audit-waiting` vì nó là trạng thái chờ load thật (rule cho phép "live or loading").
+
+**Config:** tạo `.unslop-anything/config.json` ignore 2 rule với lý do ghi rõ (`status-dot` — 2 dot còn lại là minh họa phần cứng/UI thật; `decorative-pulse` — pulse của trạng thái loading thật, đã có reduced-motion fallback).
+
+**Kiểm chứng:** detect lại = 0 findings; `tsc -b` sạch; oxlint 0 errors; `vite build` OK; `npm test` 15/15; smoke Playwright trên :5173 — landing + workspace không lỗi console, hero eyebrow text mới render đúng, dot trang trí = 0, `.url-input` có aria-label "URL to open" (dt-prop cần pick element nên không check được qua smoke, đã có trong code + tsc pass).
+
+## Đợt: Style material-you (unslop-anything, tokens only)
+
+**Lệnh:** `/unslop-anything style material-you` — chỉ đổi hệ token (màu, shape, type, shadow), không đổi layout/cấu trúc/logic. Direction 5 dòng đã được duyệt trước khi sửa.
+
+**Palette:** sinh đầy đủ tonal palette M3 trong OKLCH từ seed giữ nguyên `#5b4bff` (script `m3-palette.mjs` trong scratchpad). Mọi cặp màu then chốt (primary/on-primary, on-surface/surface) ≥ 4.5:1 cả light lẫn dark. Light: primary `#3c00ca`/on `#dbe7ff`; Dark: primary `#9ea2ff`/on `#240085`; surface 4 bậc mỗi theme; outline/error theo M3.
+
+**Áp dụng (chỉ `src/style.css`):**
+- Map toàn bộ `--lp-*` (landing) + `--hi-*` (workspace) onto M3 roles; hex chỉ còn trong block token.
+- Thêm `--lp-on-accent`/`--hi-on-accent`; 5 control filled (`.btn-primary`, `.btn-load`, segmented `.active`, `.kb-toggle.active`, CTA) đổi `#fff` → on-accent.
+- Shape scale M3 `--radius-xs…full` trên `:root`; toolbar button + url-input + landing button full-round; menu `--radius-md`.
+- Type scale M3: hero 57px/1.12, section-title 32px/1.25.
+- Shadow trung tính (bỏ tông accent); `overflow-x: clip` trên `.page-wrapper` — sửa tràn ngang 9px ở 375px.
+- Touch target: `.device-actions button` ≥ 24×24, `.kb-toggle` cao 24px (các nút Rerun trong preview đã scale là content, không phải control của sản phẩm).
+
+**Kiểm chứng:**
+- `npm run build` OK; `npm test` 15/15; `tsc -b` sạch; detector unslop = 0 findings.
+- `record.js --check`: wiring nguyên vẹn (10/10 links, 133/133 handlers, ids/routes/files không đổi).
+- Probe 16 combo (4 width × 2 theme × 2 trang): 0 tràn ngang (landing 375 trước đây tràn 9px); zoom 200%: 0 tràn ngang; 0 control sản phẩm < 24×24 ở 1280 và 375.
+- Ảnh sau sửa (375/1280, light/dark) xem bằng mắt: surface tonal M3, nút full-round, dark nhất quán.
+- Sub-agent "mắt tươi" chỉ xem 4 ảnh sau + mô tả 1 dòng: landing đọc là sản phẩm riêng, không template; các điểm nó nêu đều là artifact của ảnh probe (zoom 100% crop pane, 2 device giả nên "Devices 3/6", spinner căn giữa theo viewport device — ở Fit sẽ thẳng) hoặc chủ đích (mockup skeleton, 2 chip EN khác chức năng: keyboard-layout vs browser-locale) hoặc ngoài scope tokens-only (khoảng trống dưới hero là min-height 92vh chủ ý). Không cần batch sửa.
+
+**Ghi nhận:** `.unslop-anything/visits/2026-12-08-1521-landing-workspace.md` + `.unslop-anything/chart.md` tạo lần đầu (stack, brand seed `#5b4bff`, exception đã chấp nhận, off-limits). Chưa profile performance; chưa đi screen-reader/keyboard đầy đủ — ghi trong "Not checked" của visit.
+
+**Còn mở:** tất cả thay đổi trong đợt này và các đợt trước trong session đều chưa commit.
+
+## Đợt: Bắt lỗi drag-driver WebKit (toast "can't access property dataTransfer")
+
+**Triệu chứng:** toast lặp lại khi kéo chuột trên panel MacBook Air: `mouse.move: Protocol error (Page.dispatchDragEvent): error in channel "content::...": can't access property "dataTransfer"`.
+
+**Nguyên nhân:** bug của WebKit driver trong Playwright — khi giữ chuột và rê (drag), driver đi qua lệnh `Page.dispatchDragEvent` (patch riêng của Playwright cho WebKit) và code phía trang ném exception khi `dataTransfer` không tồn tại (họ lỗi microsoft/playwright#43082 / #43417, Playwright xác nhận và fix dần theo browser roll; WebKit 27.2 build 2388 đang cài vẫn còn đường lỗi này trên một số trang). Không tái hiện được bằng drag tổng hợp trên trang test — chỉ xảy ra trên trang thật khi drag state của driver lệch.
+
+**Sửa (tự vệ, không đợi upstream):**
+- Module mới `src/lib/inputErrors.ts`: `isIgnorableDragError(err)` — chỉ nhận đúng lỗi protocol có cả `dispatchDragEvent` + `dataTransfer`, mọi lỗi khác vẫn đi tiếp.
+- `server/index.mjs` `input()`: nếu là lỗi này thì nuốt (log console 1 lần/device thay vì toast mỗi frame), các lỗi input khác vẫn broadcast warning như cũ.
+
+**TDD:** đỏ trước bằng `tests/inputErrors.test.mjs` (4 test: đúng lỗi thật từ screenshot, biến thể, lỗi khác KHÔNG được nuốt, input rỗng/null) → xanh sau khi implement. `npm test` 19/19; `tsc -b` sạch; smokesweep 13/13 PASS sau khi restart backend.
+
+**Còn thật:** drag nguồn HTML5-native trong panel WebKit vẫn hỏng một phần phía driver — click/scroll/select không ảnh hưởng. Nếu cần drag hoàn chỉnh trên webkit phải chờ Playwright roll WebKit mới.
+
+## Đợt: Thêm 10 device preset + nới engine diff (cross-size kèm cảnh báo)
+
+**Duyệt qua vòng hỏi (grilling):** danh sách 10 device, cảnh báo inline không chặn, thứ tự giữ nguyên trong nhóm.
+
+**Presets mới (`src/devices.ts`, 12 → 22):** iPhone 15 (393×852), iPhone 16 Pro (402×874), iPhone 16 Pro Max (440×956), iPhone 16e (390×844 — trùng iPhone 14), Pixel 8 (412×915 — trùng Pixel 7), Galaxy S24 (360×780 — trùng Galaxy S23), Galaxy S24 Ultra (384×824), iPad Air (820×1180), iPad Pro 11" (834×1194), Desktop 1366×768. Các cặp trùng viewport cho engine diff dùng ngay không cần custom device.
+
+**Engine diff (`src/ResponsivePreview.tsx`):**
+- `diffCandidates`: bỏ lọc "phải có ≥2 device cùng size" — mọi device đang mở đều chọn được làm A/B.
+- Thêm `diffSizeMismatch` (so viewport hiệu dụng sau xoay): khi khác size hiện cảnh báo `.diff-size-warn` (key `diffSizeWarn` ×4 ngôn ngữ: "B được resize về cỡ A, diff chỉ mang tính tham khảo") thay vì chặn.
+- Sửa text `diffNeedSameSize` ×4 (hiện khi chọn cùng 1 device 2 lần): "Chọn hai thiết bị khác nhau để so sánh" (text cũ "cùng kích thước viewport" dễ hiểu sai).
+- CSS: `.diff-size-warn` màu accent, opacity cao hơn hint thường.
+
+**Kiểm chứng:** `tsc -b` sạch; `npm test` 19/19; `vite build` OK; probe Playwright: 10 preset mới đều xuất hiện trong menu device, diff panel mở với 2 picker, cặp khác size (iPad mini vs MacBook Air) chọn được + cảnh báo hiển thị đúng, 0 console errors.
+
+**Ghi chú:** backend :8787 và vite :5173 đang chạy nền (giữ cho user dùng luôn).
+
+## Batch: bỏ grid get-started + sửa icon (pre-final)
+- Features/How/Who: bỏ grid card, chuyển danh sách dọc icon-trái (`.feature-grid`/`.steps-grid`/`.persona-grid` → flex column, `.landing-row-body`), xoá hover card + step-rule, dọn media query 900px.
+- Icon QA: IconFlask → IconClipboardCheck (mới). FAQ: thêm IconHelpCircle cạnh "Common questions" (mới, `.faq-title-icon`).
+- i18n: devicesSub "Twelve/Mười hai/Zwölf/十二" → 22 ở cả 4 locale.
+- Grid Device presets và CTA cuối trang giữ nguyên; nav anchor đã có scroll-margin-top 76px nên cuộn đúng chỗ.
+- Verify: tsc sạch, test 19/19, build 318ms, ảnh sections OK, detector 0 finding, record --check 10/10.
+
+## Batch: bỏ đường kẻ slide get-started (pre-final)
+- Bỏ border-top full-width của .landing-section (vấn đề "mỗi feature nằm trong một khung/slide").
+- Bỏ border-bottom dưới từng mục feature/step/persona, tăng gap lên 20px, padding 0.
+- FAQ accordion giữ nguyên đường kẻ riêng (cần cho accordion). Build OK, ảnh sections sạch kẻ.

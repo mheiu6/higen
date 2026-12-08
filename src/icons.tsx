@@ -171,6 +171,14 @@ export const IconPalette = (p: IconProps) => (
   </Svg>
 );
 
+export const IconClipboardCheck = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="8" y="2" width="8" height="4" rx="1" />
+    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+    <path d="m9 13 2 2 4-4" />
+  </Svg>
+);
+
 export const IconFlask = (p: IconProps) => (
   <Svg {...p}>
     <path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2" />
@@ -205,6 +213,15 @@ export const IconMinus = (p: IconProps) => (
     <path d="M5 12h14" />
   </Svg>
 );
+
+export const IconHelpCircle = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M9.2 9a2.8 2.8 0 0 1 5.5.7c0 1.8-2.7 2.3-2.7 3.8" />
+    <path d="M12 17h.01" />
+  </Svg>
+);
+
 export const IconRuler = (p: IconProps) => (
   <Svg {...p}>
     <path d="M3 15.5 15.5 3l5.5 5.5L8.5 21z" />

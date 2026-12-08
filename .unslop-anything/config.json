@@ -1,0 +1,7 @@
+{
+  "ignoreRules": ["status-dot", "decorative-pulse"],
+  "_ignoreReasons": {
+    "status-dot": ".macbook-camera-lens = webcam of the mock MacBook; .macos-lights span = macOS traffic-light window controls. Both depict real hardware/UI in illustrations, not status indicators.",
+    "decorative-pulse": ".audit-waiting pulses only while the layout audit waits for a page to load — a real loading state, allowed by the rule. A prefers-reduced-motion fallback exists."
+  }
+}

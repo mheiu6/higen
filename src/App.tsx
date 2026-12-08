@@ -8,10 +8,11 @@ import {
   IconArrowRight,
   IconArrowsVertical,
   IconChevronRight,
+  IconClipboardCheck,
   IconCode,
   IconCursorClick,
   IconDevices,
-  IconFlask,
+  IconHelpCircle,
   IconKeyboard,
   IconMinus,
   IconMonitor,
@@ -26,7 +27,7 @@ import {
 } from './icons';
 
 const FEATURE_ICONS = [IconDevices, IconArrowsVertical, IconKeyboard, IconRotate, IconSave, IconCursorClick];
-const PERSONA_ICONS = [IconCode, IconPalette, IconFlask];
+const PERSONA_ICONS = [IconCode, IconPalette, IconClipboardCheck];
 
 export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
@@ -198,7 +199,6 @@ export default function App() {
           <div className="container hero-grid">
             <div className="hero-copy">
               <span className="hero-eyebrow">
-                <span className="eyebrow-dot" aria-hidden="true" />
                 {t.heroEyebrow}
               </span>
               <h1 className="hero-title">{t.heroTitle}</h1>
@@ -241,9 +241,7 @@ export default function App() {
                             <span>Window</span>
                           </div>
                           <div className="macos-menubar-right">
-                            <span className="macos-status-dot" />
                             <span>Wi-Fi</span>
-                            <span>100%</span>
                             <span>10:41</span>
                           </div>
                         </div>
@@ -382,8 +380,10 @@ export default function App() {
                     <div className="feature-icon">
                       <Icon size={20} />
                     </div>
-                    <h3>{f.title}</h3>
-                    <p>{f.text}</p>
+                    <div className="landing-row-body">
+                      <h3>{f.title}</h3>
+                      <p>{f.text}</p>
+                    </div>
                   </article>
                 );
               })}
@@ -400,12 +400,11 @@ export default function App() {
             <div className="steps-grid">
               {t.steps.map((s, i) => (
                 <article key={s.title} className="step-card">
-                  <div className="step-top">
-                    <span className="step-number">{`0${i + 1}`}</span>
-                    <span className="step-rule" aria-hidden="true" />
+                  <span className="step-number">{`0${i + 1}`}</span>
+                  <div className="landing-row-body">
+                    <h3>{s.title}</h3>
+                    <p>{s.text}</p>
                   </div>
-                  <h3>{s.title}</h3>
-                  <p>{s.text}</p>
                 </article>
               ))}
             </div>
@@ -426,8 +425,10 @@ export default function App() {
                     <div className="persona-icon">
                       <Icon size={20} />
                     </div>
-                    <h3>{p.title}</h3>
-                    <p>{p.text}</p>
+                    <div className="landing-row-body">
+                      <h3>{p.title}</h3>
+                      <p>{p.text}</p>
+                    </div>
                   </article>
                 );
               })}
@@ -507,7 +508,12 @@ export default function App() {
           <div className="container faq-layout">
             <div className="faq-intro">
               <span className="section-eyebrow">{t.faqEyebrow}</span>
-              <h2 className="section-title">{t.faqTitle}</h2>
+              <h2 className="section-title">
+                <span className="faq-title-icon" aria-hidden="true">
+                  <IconHelpCircle size={22} />
+                </span>
+                {t.faqTitle}
+              </h2>
             </div>
 
             <div className="faq-list">
