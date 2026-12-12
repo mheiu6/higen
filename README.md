@@ -2,6 +2,7 @@
 
 Multi-device previewer for local development. Each device panel is a **real browser context** (Playwright + Chromium / Firefox / WebKit), so layout, media queries and interactions behave exactly as on the target screen. No iframes, no cross-origin restrictions.
 
+![alt text](<Screenshot 2026-12-12 223100.png>)
 ## Features
 
 - Real rendering per device (iPhone / iPad / Android / MacBook / Windows presets) powered by Playwright (**Chromium, Firefox, and WebKit**), with mouse, wheel, keyboard, and touch-friendly viewports.
