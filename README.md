@@ -1,8 +1,6 @@
 # Higen
 
-Multi-device previewer for local development. Each device panel is a **real browser context** (Playwright + Chromium), so layout, media queries and interactions behave exactly as on the target screen. No iframes, no cross-origin restrictions.
-
-![Higen workspace](./docs/screenshot-dark.png)
+Multi-device previewer for local development. Each device panel is a **real browser context** (Playwright + Chromium / Firefox / WebKit), so layout, media queries and interactions behave exactly as on the target screen. No iframes, no cross-origin restrictions.
 
 ## Features
 
