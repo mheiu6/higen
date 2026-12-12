@@ -93,7 +93,7 @@ Higen drives a real, stock Chromium (not a stealth-patched one). It reports a co
 
 ## AI CSS Fixer (optional)
 
-To enable the **"Fix with AI"** button in the Layout Audit panel, create a `.env` file next to `package.json` (or set the environment variable) with your Gemini API key:
+To enable the **"Fix with AI"** button in the Layout Audit panel, set your Gemini API key in `.env` next to `package.json` (or as an environment variable):
 
 ```env
 GEMINI_API_KEY=your_api_key_here
@@ -101,7 +101,7 @@ GEMINI_API_KEY=your_api_key_here
 # GEMINI_MODEL=gemini-3-flash-preview
 ```
 
-Restart the server after adding the key. The key stays server-side and is never exposed to the browser.
+> **Note:** `.env` is not ignored by `.gitignore` in this repo—avoid committing real API keys to a public repository. Restart the server after updating the key. The key stays server-side and is never exposed to the browser.
 
 ## Scripts
 
