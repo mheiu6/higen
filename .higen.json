@@ -1,0 +1,50 @@
+{
+  "url": "http://youtube.com/",
+  "devices": [
+    "iphone-14",
+    "ipad-mini",
+    "macbook-air"
+  ],
+  "customDevices": [
+    {
+      "id": "custom-device-hpbo",
+      "name": "Custom device",
+      "width": 390,
+      "height": 844,
+      "dpr": 3,
+      "type": "mobile",
+      "family": "android",
+      "notch": "punch-hole",
+      "cornerRadius": 34,
+      "screenRadius": 26,
+      "safeArea": {
+        "top": 24,
+        "bottom": 0
+      },
+      "bezel": 12,
+      "showFrame": true,
+      "keyboardHeight": 285
+    },
+    {
+      "id": "custom-device-6q1n",
+      "name": "Custom device",
+      "width": 390,
+      "height": 844,
+      "dpr": 3,
+      "type": "mobile",
+      "family": "android",
+      "notch": "punch-hole",
+      "cornerRadius": 34,
+      "screenRadius": 26,
+      "safeArea": {
+        "top": 24,
+        "bottom": 0
+      },
+      "bezel": 12,
+      "showFrame": true,
+      "keyboardHeight": 285
+    }
+  ],
+  "layout": "row",
+  "theme": "dark"
+}
