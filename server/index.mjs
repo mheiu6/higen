@@ -12,6 +12,21 @@ import { normalizeUrl as baseNormalizeUrl } from '../src/lib/normalizeUrl.ts';
 import { isIgnorableDragError } from '../src/lib/inputErrors.ts';
 import { evictIdleDevice } from './utils.mjs';
 
+// Input ops must never wedge the queue: a hung Playwright call (WebKit
+// evaluate during navigation is the known offender) otherwise leaves
+// inputBusy stuck true and the panel stops responding to scroll/click.
+const INPUT_TIMEOUT_MS = 5000;
+
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('input timeout')), ms);
+    promise.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
 const PORT = Number(process.env.HIGEN_PORT || 8787);
 const MAX_DEVICES = 6;
 // How long a device with zero connected clients stays alive (reconnect grace
@@ -1376,140 +1391,155 @@ class Device {
     this.inputBusy = true;
     const wheelT0 = this.dbg && ev.kind === 'wheel' ? Date.now() : 0;
     try {
-      switch (ev.kind) {
-        case 'mouse':
-          this.lastMouseX = px;
-          this.lastMouseY = py;
-          if (this.cdp) {
-            // buttons must travel with the move: during a drag-selection the
-            // button is held, and without it Chromium sees a hover-move and
-            // never extends the text selection.
-            const btn = ev.buttons ? ev.button || 'left' : 'none';
-            await this.cdp.send('Input.dispatchMouseEvent', {
-              type: 'mouseMoved',
-              x: px,
-              y: py,
-              button: btn,
-              buttons: ev.buttons || 0,
-            });
-          } else {
-            await p.mouse.move(px, py);
-          }
-          break;
-        case 'down':
-          if (this.touchCapable) {
-            // A touch-only device has no mouse: defer to 'up', which becomes a
-            // real tap (touchstart/touchend/click) when the pointer barely
-            // moved, and falls back to the mouse path only for drags.
-            this.pendingTap = { x: px, y: py, t: Date.now() };
-            break;
-          }
-          if (this.cdp) {
-            await this.cdp.send('Input.dispatchMouseEvent', {
-              type: 'mousePressed',
-              x: px,
-              y: py,
-              button: ev.button || 'left',
-              buttons: ev.buttons ?? 1,
-              clickCount: ev.clickCount || 1,
-            });
-          } else {
-            if (px !== this.lastMouseX || py !== this.lastMouseY) {
-              this.lastMouseX = px;
-              this.lastMouseY = py;
+      await withTimeout(
+        (async () => {
+        switch (ev.kind) {
+          case 'mouse':
+            this.lastMouseX = px;
+            this.lastMouseY = py;
+            if (this.cdp) {
+              // buttons must travel with the move: during a drag-selection the
+              // button is held, and without it Chromium sees a hover-move and
+              // never extends the text selection.
+              const btn = ev.buttons ? ev.button || 'left' : 'none';
+              await this.cdp.send('Input.dispatchMouseEvent', {
+                type: 'mouseMoved',
+                x: px,
+                y: py,
+                button: btn,
+                buttons: ev.buttons || 0,
+              });
+            } else {
               await p.mouse.move(px, py);
             }
-            await p.mouse.down({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
-          }
-          break;
-        case 'up':
-          if (this.touchCapable && this.pendingTap) {
-            const tap = this.pendingTap;
-            this.pendingTap = null;
-            const dist = Math.hypot(px - tap.x, py - tap.y);
-            if (dist < 60 && Date.now() - tap.t < 3000) {
-              await p.touchscreen.tap(px, py).catch(async () => {
-                // Engines without touchscreen support: plain mouse click.
-                await p.mouse.down({ button: 'left' }).catch(() => {});
-                await p.mouse.up({ button: 'left' }).catch(() => {});
-              });
+            break;
+          case 'down':
+            if (this.touchCapable) {
+              // A touch-only device has no mouse: defer to 'up', which becomes a
+              // real tap (touchstart/touchend/click) when the pointer barely
+              // moved, and falls back to the mouse path only for drags.
+              this.pendingTap = { x: px, y: py, t: Date.now() };
               break;
             }
-            // Far apart or slow: it was a drag — finish it on the mouse path.
-          }
-          if (this.cdp) {
-            await this.cdp.send('Input.dispatchMouseEvent', {
-              type: 'mouseReleased',
-              x: px,
-              y: py,
-              button: ev.button || 'left',
-              buttons: ev.buttons ?? 0,
-              clickCount: ev.clickCount || 1,
-            });
-          } else {
-            if (px !== this.lastMouseX || py !== this.lastMouseY) {
-              this.lastMouseX = px;
-              this.lastMouseY = py;
-              await p.mouse.move(px, py);
+            if (this.cdp) {
+              await this.cdp.send('Input.dispatchMouseEvent', {
+                type: 'mousePressed',
+                x: px,
+                y: py,
+                button: ev.button || 'left',
+                buttons: ev.buttons ?? 1,
+                clickCount: ev.clickCount || 1,
+              });
+            } else {
+              if (px !== this.lastMouseX || py !== this.lastMouseY) {
+                this.lastMouseX = px;
+                this.lastMouseY = py;
+                await p.mouse.move(px, py);
+              }
+              await p.mouse.down({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
             }
-            await p.mouse.up({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
-          }
-          break;
-        case 'wheel':
-          if (this.cdp) {
-            await this.cdp.send('Input.dispatchMouseEvent', {
-              type: 'mouseWheel',
-              x: px,
-              y: py,
-              deltaX: ev.dx || 0,
-              deltaY: ev.dy || 0,
-            });
-          } else if (this.browserName === 'webkit') {
-            // Playwright's WebKit does not implement page.mouse.wheel: scroll
-            // the nearest scrollable ancestor at (px, py) or the document.
-            await p.evaluate(
-              ([x, y, dx, dy]) => {
-                let el = document.elementFromPoint(x, y);
-                while (el && el !== document.documentElement) {
-                  const st = getComputedStyle(el);
-                  const canY = dy !== 0 && el.scrollHeight > el.clientHeight && (st.overflowY === 'auto' || st.overflowY === 'scroll');
-                  const canX = dx !== 0 && el.scrollWidth > el.clientWidth && (st.overflowX === 'auto' || st.overflowX === 'scroll');
-                  if (canY || canX) {
-                    el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
-                    return;
+            break;
+          case 'up':
+            if (this.touchCapable && this.pendingTap) {
+              const tap = this.pendingTap;
+              this.pendingTap = null;
+              const dist = Math.hypot(px - tap.x, py - tap.y);
+              if (dist < 60 && Date.now() - tap.t < 3000) {
+                await p.touchscreen.tap(px, py).catch(async () => {
+                  // Engines without touchscreen support: plain mouse click.
+                  await p.mouse.down({ button: 'left' }).catch(() => {});
+                  await p.mouse.up({ button: 'left' }).catch(() => {});
+                });
+                break;
+              }
+              // Far apart or slow: it was a drag — finish it on the mouse path.
+            }
+            if (this.cdp) {
+              await this.cdp.send('Input.dispatchMouseEvent', {
+                type: 'mouseReleased',
+                x: px,
+                y: py,
+                button: ev.button || 'left',
+                buttons: ev.buttons ?? 0,
+                clickCount: ev.clickCount || 1,
+              });
+            } else {
+              if (px !== this.lastMouseX || py !== this.lastMouseY) {
+                this.lastMouseX = px;
+                this.lastMouseY = py;
+                await p.mouse.move(px, py);
+              }
+              await p.mouse.up({ button: ev.button || 'left', clickCount: ev.clickCount || 1 });
+            }
+            break;
+          case 'wheel':
+            if (this.cdp) {
+              await this.cdp.send('Input.dispatchMouseEvent', {
+                type: 'mouseWheel',
+                x: px,
+                y: py,
+                deltaX: ev.dx || 0,
+                deltaY: ev.dy || 0,
+              });
+            } else if (this.browserName === 'webkit') {
+              // Playwright's WebKit does not implement page.mouse.wheel: scroll
+              // the nearest scrollable ancestor at (px, py) or the document.
+              await p.evaluate(
+                ([x, y, dx, dy]) => {
+                  const root = document.scrollingElement || document.documentElement;
+                  // html/body are the root scroller: their overflow propagates
+                  // to the viewport (CSS spec), so scrollBy on them is a no-op
+                  // and the wheel dies. Only real inner containers are walked;
+                  // the root case falls through to scrollingElement below.
+                  // (quirks mode: body IS the scrollingElement — root handles it.)
+                  let el = document.elementFromPoint(x, y);
+                  while (el && el !== document.documentElement && el !== root) {
+                    if (el !== document.body) {
+                      const st = getComputedStyle(el);
+                      const canY = dy !== 0 && el.scrollHeight > el.clientHeight && (st.overflowY === 'auto' || st.overflowY === 'scroll');
+                      const canX = dx !== 0 && el.scrollWidth > el.clientWidth && (st.overflowX === 'auto' || st.overflowX === 'scroll');
+                      if (canY || canX) {
+                        el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                        return;
+                      }
+                    }
+                    // Cross shadow boundaries: parentElement is null at the
+                    // shadow root, the scrollable container may be the host.
+                    const rn = el.getRootNode && el.getRootNode();
+                    el = el.parentElement || (rn && rn.host) || null;
                   }
-                  el = el.parentElement;
-                }
-                const root = document.scrollingElement || document.documentElement;
-                root.scrollBy({ left: dx, top: dy, behavior: 'auto' });
-              },
-              [px, py, ev.dx || 0, ev.dy || 0],
-            );
-          } else {
-            if (px !== this.lastMouseX || py !== this.lastMouseY) {
-              this.lastMouseX = px;
-              this.lastMouseY = py;
-              await p.mouse.move(px, py);
+                  root.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                },
+                [px, py, ev.dx || 0, ev.dy || 0],
+              );
+            } else {
+              if (px !== this.lastMouseX || py !== this.lastMouseY) {
+                this.lastMouseX = px;
+                this.lastMouseY = py;
+                await p.mouse.move(px, py);
+              }
+              await p.mouse.wheel(ev.dx || 0, ev.dy || 0);
             }
-            await p.mouse.wheel(ev.dx || 0, ev.dy || 0);
-          }
-          break;
-        case 'key':
-          await p.keyboard.press(ev.key);
-          break;
-        case 'type':
-          if (ev.text) await p.keyboard.insertText(String(ev.text));
-          break;
-        case 'back':
-          await this.navigateHistory(-1);
-          break;
-        case 'forward':
-          await this.navigateHistory(1);
-          break;
-        case 'reload':
-          await this.reload();
-          break;
-      }
+            break;
+          case 'key':
+            await p.keyboard.press(ev.key);
+            break;
+          case 'type':
+            if (ev.text) await p.keyboard.insertText(String(ev.text));
+            break;
+          case 'back':
+            await this.navigateHistory(-1);
+            break;
+          case 'forward':
+            await this.navigateHistory(1);
+            break;
+          case 'reload':
+            await this.reload();
+            break;
+        }
+        })(),
+        INPUT_TIMEOUT_MS,
+      );
     } catch (err) {
       // Input failures (e.g. a transient evaluate error during a scroll burst)
       // must never flip the panel into its red error state — surface as toast.
@@ -1517,7 +1547,14 @@ class Device {
       // dataTransfer) fires on every streamed mouse frame during a drag, so
       // toasting it would spam the panel — swallow it, drags are best-effort
       // on non-CDP engines.
-      if (isIgnorableDragError(err)) {
+      if (err && err.message === 'input timeout') {
+        // Unblocked by withTimeout; toasting every attempt during a hung spell
+        // would spam the panel, so warn once and keep going.
+        if (!this.inputTimeoutLogged) {
+          this.inputTimeoutLogged = true;
+          console.warn(`[${this.deviceId}] input op timed out after ${INPUT_TIMEOUT_MS}ms; input queue unblocked`);
+        }
+      } else if (isIgnorableDragError(err)) {
         if (!this.dragBugLogged) {
           this.dragBugLogged = true;
           console.warn(`[${this.deviceId}] webkit drag driver bug swallowed:`, String(err.message || err).slice(0, 160));

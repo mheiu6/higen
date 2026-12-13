@@ -2843,7 +2843,8 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
             // Per-device fullscreen: the remote viewport switches between
             // windowed (screen minus browser chrome) and the full device screen.
             const fsOn = !kbOpen && !!fsDevices[device.id] && device.type === 'desktop';
-            const scaledH = contentH * frameZoom + (labelHeights[device.id] || 0);
+            const mediaVisible = mediaOn && (mediaData[device.id]?.length || 0) > 0;
+            const scaledH = contentH * frameZoom + (labelHeights[device.id] || 0) + (mediaVisible ? 13 : 0);
             return (
               <div
                 key={device.id}
@@ -3103,28 +3104,28 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                       </div>
                     </div>
                   </div>
-                  {mediaOn && (mediaData[device.id]?.length || 0) > 0 && (
-                    <div className="media-bar" title={t.mediaBar} style={{ maxWidth: `${eff.width}px`, margin: '0 auto' }}>
-                      {mediaData[device.id]!.map((bp) => {
-                        const maxW = Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120;
-                        const active = bp.dir === 'min' ? eff.width >= bp.value : eff.width <= bp.value;
-                        return (
-                          <span
-                            key={`${bp.dir}:${bp.value}`}
-                            className={`media-tick ${bp.dir}${active ? ' active' : ''}`}
-                            style={{ left: `${(bp.value / maxW) * 100}%` }}
-                            title={`${bp.dir}-width: ${bp.value}px`}
-                          />
-                        );
-                      })}
-                      <span
-                        className="media-marker"
-                        style={{ left: `${(eff.width / (Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120)) * 100}%` }}
-                        title={`${eff.width}px viewport`}
-                      />
-                    </div>
-                  )}
                 </div>
+                {mediaVisible && (
+                  <div className="media-bar" title={t.mediaBar} style={{ width: `${eff.width * frameZoom}px`, marginTop: 4 }}>
+                    {mediaData[device.id]!.map((bp) => {
+                      const maxW = Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120;
+                      const active = bp.dir === 'min' ? eff.width >= bp.value : eff.width <= bp.value;
+                      return (
+                        <span
+                          key={`${bp.dir}:${bp.value}`}
+                          className={`media-tick ${bp.dir}${active ? ' active' : ''}`}
+                          style={{ left: `${(bp.value / maxW) * 100}%` }}
+                          title={`${bp.dir}-width: ${bp.value}px`}
+                        />
+                      );
+                    })}
+                    <span
+                      className="media-marker"
+                      style={{ left: `${(eff.width / (Math.max(1920, ...mediaData[device.id]!.map((b) => b.value)) + 120)) * 100}%` }}
+                      title={`${eff.width}px viewport`}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
