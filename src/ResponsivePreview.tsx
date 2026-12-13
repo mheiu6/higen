@@ -304,7 +304,6 @@ interface DeviceState {
   enterKeyHint?: string;
   rotated: boolean;
   colorScheme: 'auto' | 'light' | 'dark';
-  network: 'online' | '3g' | 'offline';
   error: string | null;
   connecting: boolean;
   title: string;
@@ -321,7 +320,6 @@ const initialDeviceState: DeviceState = {
   keyboardOpen: false,
   rotated: false,
   colorScheme: 'auto',
-  network: 'online',
   error: null,
   connecting: false,
   title: '',
@@ -557,6 +555,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
   const workerRef = useRef<Worker | null>(null);
   const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
   const retryTimersRef = useRef<Record<string, ReturnType<typeof setTimeout> | null>>({});
+  // Quiet-retry counter for transient server-side navigation failures; reset
+  // as soon as real frames stream in again.
+  const navRetriesRef = useRef<Record<string, number>>({});
   const retryStartRef = useRef<Record<string, number | null>>({});
   const visibilityRef = useRef<Record<string, boolean>>({});
   const lastMeasureSend = useRef<Record<string, number>>({});
@@ -1054,12 +1055,16 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
     [patchState, sendControl],
   );
 
-  const applyNetwork = useCallback(
-    (device: DevicePreset, profile: DeviceState['network']) => {
-      patchState(device.id, { network: profile });
-      sendControl(device.id, { type: 'network', profile });
+  // Per-device reload: re-runs the current URL on this panel only. The server
+  // re-applies the device's color scheme after the reload, so the light/dark
+  // choice survives.
+  const reloadDevice = useCallback(
+    (device: DevicePreset) => {
+      sendEvent(device.id, { kind: 'reload' });
+      clearAuditFor([device.id]);
+      patchState(device.id, { loading: true });
     },
-    [patchState, sendControl],
+    [clearAuditFor, patchState, sendEvent],
   );
 
   const sendToAll = useCallback(
@@ -1736,9 +1741,6 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         if (prefs.colorScheme !== 'auto') {
           ws.send(JSON.stringify({ type: 'colorScheme', scheme: prefs.colorScheme }));
         }
-        if (prefs.network !== 'online') {
-          ws.send(JSON.stringify({ type: 'network', profile: prefs.network }));
-        }
         ws.send(JSON.stringify({ type: 'open', url }));
       };
 
@@ -1762,6 +1764,7 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
               errorTimersRef.current[device.id] = null;
             }
             patchState(device.id, { streaming: true, loading: false, paused: false, error: null, connecting: false });
+            navRetriesRef.current[device.id] = 0;
           }
           return;
         }
@@ -1771,11 +1774,21 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         } catch {
           return;
         }
-        if (msg.type === 'ready') requestOpen();
-        else if (msg.type === 'meta') {
+        if (msg.type === 'ready') {
+          // A freshly created server device gets a fresh quiet-retry budget.
+          navRetriesRef.current[device.id] = 0;
+          requestOpen();
+        } else if (msg.type === 'meta') {
           const loading = msg.loading === true;
           const paused = msg.paused === true;
-          patchState(device.id, { loading, paused, title: String(msg.title || '') });
+          // While a quiet navigation retry is in flight the server still
+          // reports loading:false (its goto failed) — keep the spinner up so
+          // the panel never flashes a stale frame between retries.
+          patchState(device.id, {
+            loading: loading || (navRetriesRef.current[device.id] || 0) > 0,
+            paused,
+            title: String(msg.title || ''),
+          });
           if (loading) setSel(null);
           if (!loading && mediaOnRef.current) fetchMedia(device);
         } else if (msg.type === 'keyboard') {
@@ -1790,7 +1803,26 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
         } else if (msg.type === 'warning') {
           showToast(`${device.name}: ${String(msg.message)}`);
         } else if (msg.type === 'error') {
-          patchState(device.id, { error: String(msg.message), loading: false });
+          // Transient server-side navigation failures ("page.goto: Target
+          // page, context or browser has been closed" after an eviction or a
+          // mid-navigation disconnect) must not surface as the red error
+          // overlay. Keep the loading spinner and quietly rebuild the device
+          // a bounded number of times; real frames arriving reset the counter.
+          // A hard backend failure still surfaces through the ws.onerror 25s
+          // path below.
+          patchState(device.id, { error: null, loading: true });
+          const tries = (navRetriesRef.current[device.id] || 0) + 1;
+          navRetriesRef.current[device.id] = tries;
+          const url = activeUrlRef.current;
+          if (url && tries <= 3 && !retryTimersRef.current[device.id]) {
+            retryTimersRef.current[device.id] = setTimeout(() => {
+              retryTimersRef.current[device.id] = null;
+              if (socketsRef.current[device.id] === ws) {
+                cleanupDeviceClient(device.id);
+                connect(device, url);
+              }
+            }, 1000);
+          }
         }
       };
       ws.onclose = () => patchState(device.id, { streaming: false });
@@ -2871,6 +2903,14 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                     >
                       <IconRotate />
                     </button>
+                    <button
+                      type="button"
+                      className="rotate-toggle"
+                      onClick={() => reloadDevice(device)}
+                      title="Reload this device (keeps light/dark)"
+                    >
+                      <IconReload />
+                    </button>
                     <div className="device-menu">
                       <button
                         type="button"
@@ -2918,31 +2958,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                               ))}
                             </div>
                           </div>
-                          <div className="device-options-group">
-                            <span>{t.network}</span>
-                            <div className="device-options-row">
-                              {(
-                                [
-                                  ['online', t.online],
-                                  ['3g', '3G'],
-                                  ['offline', t.offline],
-                                ] as const
-                              ).map(([profile, label]) => (
-                                <button
-                                  key={profile}
-                                  type="button"
-                                  className={state.network === profile ? 'active' : ''}
-                                  onClick={() => applyNetwork(device, profile)}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="device-options-group">
-                            <span>{t.window}</span>
-                            <div className="device-options-row">
-                              {device.type === 'desktop' && (
+                          {device.type === 'desktop' && (
+                            <div className="device-options-group">
+                              <div className="device-options-row">
                                 <button
                                   type="button"
                                   className={fsOn ? 'active' : ''}
@@ -2953,9 +2971,9 @@ export default function ResponsivePreview({ onBack }: ResponsivePreviewProps) {
                                 >
                                   {fsOn ? t.exitFullscreen : t.fullscreen}
                                 </button>
-                              )}
+                              </div>
                             </div>
-                          </div>
+                          )}
                         </div>
                       )}
                     </div>

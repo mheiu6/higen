@@ -86,16 +86,22 @@ const BROWSER_ENGINES = {
 const CDP_BROWSERS = new Set(['chromium', 'edge']);
 const withCdp = (b) => CDP_BROWSERS.has(b);
 
+// HIGEN_HEADED=1 launches real browser windows instead of headless ones.
+// Headless WebKit (and Firefox) are trivially flagged by Cloudflare's bot
+// score; headed mode passes substantially more checks. Opt-in because it
+// opens actual windows on the host.
+const HEADLESS = process.env.HIGEN_HEADED !== '1';
+
 function browserLaunchOptions(name) {
   if (name === 'edge') {
-    return { channel: 'msedge', headless: true, args: LAUNCH_ARGS };
+    return { channel: 'msedge', headless: HEADLESS, args: LAUNCH_ARGS };
   }
   if (name === 'chromium') {
-    return { channel: 'chromium', headless: true, args: LAUNCH_ARGS };
+    return { channel: 'chromium', headless: HEADLESS, args: LAUNCH_ARGS };
   }
   if (name === 'firefox') {
     return {
-      headless: true,
+      headless: HEADLESS,
       firefoxUserPrefs: {
         'general.smoothScroll': false,
         'gfx.webrender.all': true,
@@ -104,7 +110,7 @@ function browserLaunchOptions(name) {
       },
     };
   }
-  return { headless: true };
+  return { headless: HEADLESS };
 }
 
 let browser = null;
@@ -137,7 +143,7 @@ async function getBrowser(name = 'chromium') {
     if (persistContext) return persistContext;
     persistContext = await chromium.launchPersistentContext(PROFILE_DIR, {
       channel: 'chromium',
-      headless: true,
+      headless: HEADLESS,
       viewport: null,
       args: LAUNCH_ARGS,
     });
@@ -484,6 +490,22 @@ class Device {
           } catch {}
         }).catch(() => {});
       }
+      if (!this.withCdp()) {
+        // Playwright's WebKit reports navigator.webdriver = true — an instant
+        // bot score for Cloudflare, while real Safari and Firefox report
+        // false. Chromium is covered by
+        // --disable-blink-features=AutomationControlled; Firefox and WebKit
+        // need this patch instead. Same minimal-init-script tradeoff as the
+        // maxTouchPoints patch above.
+        await this.context.addInitScript(() => {
+          try {
+            Object.defineProperty(Navigator.prototype, 'webdriver', {
+              get: () => false,
+              configurable: true,
+            });
+          } catch {}
+        }).catch(() => {});
+      }
       this.page = await this.context.newPage();
     }
     this.page.on('framenavigated', (f) => {
@@ -788,37 +810,21 @@ class Device {
     try {
       await this.page.emulateMedia({ colorScheme: next });
     } catch {}
+    await this.repaintAfterEmulation();
   }
 
-  async setNetwork(profile) {
-    if (!this.cdp) return;
-    const next = profile === '3g' || profile === 'offline' ? profile : 'online';
-    this.networkProfile = next;
+  // Emulation changes alone do not guarantee a new streamed frame: a static
+  // page never repaints by itself and WebKit's native screencast only fires
+  // on compositor commits, so panels kept showing the previous look after a
+  // light/dark switch. Force two compositor frames, invalidate the frame
+  // dedupe hash, then push one fresh capture through the active pipeline.
+  async repaintAfterEmulation() {
+    if (!this.page || !this.hasVisibleClients()) return;
     try {
-      await this.cdp.send('Network.enable').catch(() => {});
-      if (next === 'offline') {
-        await this.cdp.send('Network.emulateNetworkConditions', {
-          offline: true,
-          latency: 0,
-          downloadThroughput: 0,
-          uploadThroughput: 0,
-        });
-      } else if (next === '3g') {
-        await this.cdp.send('Network.emulateNetworkConditions', {
-          offline: false,
-          latency: 150,
-          downloadThroughput: (750 * 1024) / 8,
-          uploadThroughput: (250 * 1024) / 8,
-        });
-      } else {
-        await this.cdp.send('Network.emulateNetworkConditions', {
-          offline: false,
-          latency: 0,
-          downloadThroughput: -1,
-          uploadThroughput: -1,
-        });
-      }
+      await this.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     } catch {}
+    this.lastHash = 0;
+    await this.captureOnce(this.isActive() ? QUALITY_ACTIVE : QUALITY_SETTLED);
   }
 
   async setKeyboard(open, height = 0) {
@@ -1549,6 +1555,14 @@ class Device {
     await this.endStreaming();
     this.broadcast({ type: 'meta', url: this.page.url(), loading: true });
     await this.page.reload({ waitUntil: 'load', timeout: 45000 }).catch(() => {});
+    // Keep the panel's light/dark choice across reloads: emulateMedia usually
+    // persists, but re-applying guarantees the reloaded page renders with the
+    // scheme the user picked before pressing reload.
+    if (this.colorScheme) {
+      try {
+        await this.page.emulateMedia({ colorScheme: this.colorScheme });
+      } catch {}
+    }
     if (scrollPos && (scrollPos.x > 0 || scrollPos.y > 0)) {
       await this.page.evaluate((pos) => window.scrollTo(pos.x, pos.y), scrollPos).catch(() => {});
     }
@@ -1777,10 +1791,6 @@ function handle(ws, dev, msg, isReady) {
   }
   if (raw === 'colorScheme') {
     dev.setColorScheme(msg.scheme).catch(() => {});
-    return;
-  }
-  if (raw === 'network') {
-    dev.setNetwork(msg.profile).catch(() => {});
     return;
   }
   if (raw === 'debug') {

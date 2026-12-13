@@ -70,8 +70,8 @@ const en: Dict = {
       text: 'A realistic iOS or Android keyboard slides up when an input is focused, shrinking the viewport like a real phone — so your sticky footers and layouts behave.',
     },
     {
-      title: 'Rotate, emulate, throttle',
-      text: 'Rotate any panel without reopening it. Emulate dark mode and color schemes, or throttle the network to 3G — per device, independently.',
+      title: 'Rotate, emulate',
+      text: 'Rotate any panel without reopening it. Emulate dark mode and color schemes — per device, independently.',
     },
     {
       title: 'Team workspaces',
@@ -95,7 +95,7 @@ const en: Dict = {
     },
     {
       title: 'Compare and interact',
-      text: 'Scroll, click and type on any panel. Rotate, emulate dark mode, throttle to 3G and catch responsive bugs before your users do.',
+      text: 'Scroll, click and type on any panel. Rotate, emulate dark mode and catch responsive bugs before your users do.',
     },
   ],
   whoEyebrow: 'For everyone',
@@ -164,8 +164,8 @@ const vi: Dict = {
       text: 'Bàn phím iOS hoặc Android trượt lên khi bạn focus vào ô nhập, thu nhỏ viewport như điện thoại thật — để footer dính và layout hoạt động đúng.',
     },
     {
-      title: 'Xoay, mô phỏng, giới hạn mạng',
-      text: 'Xoay bất kỳ khung nào mà không cần mở lại. Mô phỏng dark mode và color scheme, hoặc giới hạn mạng 3G — riêng từng thiết bị.',
+      title: 'Xoay, mô phỏng',
+      text: 'Xoay bất kỳ khung nào mà không cần mở lại. Mô phỏng dark mode và color scheme — riêng từng thiết bị.',
     },
     {
       title: 'Workspace cho cả team',
@@ -189,7 +189,7 @@ const vi: Dict = {
     },
     {
       title: 'So sánh và tương tác',
-      text: 'Cuộn, click và gõ trên bất kỳ khung nào. Xoay, bật dark mode, giới hạn 3G và bắt lỗi responsive trước người dùng.',
+      text: 'Cuộn, click và gõ trên bất kỳ khung nào. Xoay, bật dark mode và bắt lỗi responsive trước người dùng.',
     },
   ],
   whoEyebrow: 'Dành cho mọi người',
@@ -258,8 +258,8 @@ const de: Dict = {
       text: 'Eine realistische iOS- oder Android-Tastatur erscheint beim Fokussieren eines Eingabefelds und verkleinert den Viewport wie ein echtes Telefon.',
     },
     {
-      title: 'Drehen, emulieren, drosseln',
-      text: 'Drehen Sie jedes Panel ohne Neustart. Emulieren Sie Dark Mode und Farbschemata oder drosseln Sie auf 3G — pro Gerät, unabhängig.',
+      title: 'Drehen, emulieren',
+      text: 'Drehen Sie jedes Panel ohne Neustart. Emulieren Sie Dark Mode und Farbschemata — pro Gerät, unabhängig.',
     },
     {
       title: 'Team-Workspaces',
@@ -283,7 +283,7 @@ const de: Dict = {
     },
     {
       title: 'Vergleichen und interagieren',
-      text: 'Scrollen, klicken und tippen Sie in jedem Panel. Drehen, Dark Mode emulieren, auf 3G drosseln — und Bugs finden, bevor die Nutzer es tun.',
+      text: 'Scrollen, klicken und tippen Sie in jedem Panel. Drehen, Dark Mode emulieren — und Bugs finden, bevor die Nutzer es tun.',
     },
   ],
   whoEyebrow: 'Für alle',
@@ -352,8 +352,8 @@ const zh: Dict = {
       text: '输入框聚焦时弹出逼真的 iOS 或 Android 键盘，像真手机一样缩小视口 — 让吸底布局的表现真实可信。',
     },
     {
-      title: '旋转、模拟、限速',
-      text: '无需重开面板即可旋转。单独模拟深色模式和配色方案，或将网络限速至 3G — 每台设备独立设置。',
+      title: '旋转、模拟',
+      text: '无需重开面板即可旋转。单独模拟深色模式和配色方案 — 每台设备独立设置。',
     },
     {
       title: '团队工作区',
@@ -377,7 +377,7 @@ const zh: Dict = {
     },
     {
       title: '对比与交互',
-      text: '在任意面板滚动、点击和输入。旋转、模拟深色模式、限速 3G — 在用户之前发现响应式问题。',
+      text: '在任意面板滚动、点击和输入。旋转、模拟深色模式 — 在用户之前发现响应式问题。',
     },
   ],
   whoEyebrow: '适合每个人',
@@ -480,10 +480,6 @@ interface WDict {
   tablet: string;
   desktop: string;
   colorScheme: string;
-  network: string;
-  online: string;
-  offline: string;
-  window: string;
   fullscreen: string;
   exitFullscreen: string;
   invalidUrl: string;
@@ -572,10 +568,6 @@ const wen: WDict = {
   tablet: 'Tablet',
   desktop: 'Desktop',
   colorScheme: 'Color scheme',
-  network: 'Network',
-  online: 'Online',
-  offline: 'Offline',
-  window: 'Window',
   fullscreen: 'Fullscreen',
   exitFullscreen: 'Exit fullscreen',
   invalidUrl: 'Invalid URL: ',
@@ -664,10 +656,6 @@ const wvi: WDict = {
   tablet: 'Tablet',
   desktop: 'Desktop',
   colorScheme: 'Giao diện màu',
-  network: 'Mạng',
-  online: 'Online',
-  offline: 'Offline',
-  window: 'Cửa sổ',
   fullscreen: 'Toàn màn hình',
   exitFullscreen: 'Thoát toàn màn hình',
   invalidUrl: 'URL không hợp lệ: ',
@@ -756,10 +744,6 @@ const wde: WDict = {
   tablet: 'Tablet',
   desktop: 'Desktop',
   colorScheme: 'Farbschema',
-  network: 'Netzwerk',
-  online: 'Online',
-  offline: 'Offline',
-  window: 'Fenster',
   fullscreen: 'Vollbild',
   exitFullscreen: 'Vollbild beenden',
   invalidUrl: 'Ungültige URL: ',
@@ -848,10 +832,6 @@ const wzh: WDict = {
   tablet: '平板',
   desktop: '桌面',
   colorScheme: '配色方案',
-  network: '网络',
-  online: '在线',
-  offline: '离线',
-  window: '窗口',
   fullscreen: '全屏',
   exitFullscreen: '退出全屏',
   invalidUrl: '无效 URL：',
