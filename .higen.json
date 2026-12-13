@@ -1,8 +1,7 @@
 {
-  "url": "http://youtube.com/",
+  "url": "http://steamrip.com/",
   "devices": [
-    "iphone-14",
-    "ipad-mini",
+    "galaxy-s24-ultra",
     "macbook-air"
   ],
   "customDevices": [
@@ -45,6 +44,6 @@
       "keyboardHeight": 285
     }
   ],
-  "layout": "row",
+  "layout": "wrap",
   "theme": "dark"
 }
